@@ -40,6 +40,14 @@ signals REQUIREMENTS-CONFLICT, whose restarts split, re-pin or override.
 :SPLIT moves the system into its own venv (USE-SEPARATE-VENV), for builds
 nobody watches. NIL: $ASDF_PYTHON_ON_CONFLICT (error, split), then :ERROR.")
 
+(defvar *lock-wait* 600
+  "Seconds to wait for another image's install into the same venv before
+signalling VENV-LOCKED (restarts WAIT, BREAK-LOCK). NIL: wait for good.")
+
+(defvar *stale-lock-age* 3600
+  "Seconds after which an install lock counts as left by a crashed image and
+is removed.")
+
 (defvar *verbose* t
   "T: one line on *STANDARD-OUTPUT* when a venv is created or packages install.")
 
@@ -107,6 +115,32 @@ those of CONFLICTING-OWNERS, already in the same venv.")
   (:report (lambda (c s)
              (format s "Python requirements of ~A are not installed in ~A, and the install policy is :NEVER."
                      (requirements-error-owner c)
+                     (uiop:native-namestring (requirements-error-venv c))))))
+
+(define-condition venv-locked (asdf-python-error)
+  ((venv :initarg :venv :reader requirements-error-venv)
+   (holder :initarg :holder :reader venv-locked-holder
+           :documentation "What the lock file says: (:host :lisp :time ...), or NIL."))
+  (:documentation "Another image has been installing into the venv for longer
+than *LOCK-WAIT*. Restarts: WAIT (another *LOCK-WAIT*), BREAK-LOCK.")
+  (:report (lambda (c s)
+             (format s "~A is locked by another install~@[ (~{~(~A~) ~A~^, ~})~]. Restarts: WAIT, BREAK-LOCK."
+                     (uiop:native-namestring (requirements-error-venv c))
+                     (venv-locked-holder c)))))
+
+(define-condition lock-needs-own-venv (asdf-python-error)
+  ((owner :initarg :owner :reader requirements-error-owner
+          :documentation "The system installing now.")
+   (venv :initarg :venv :reader requirements-error-venv)
+   (others :initarg :others :reader lock-needs-own-venv-others
+           :documentation "Systems already in the venv it clashes with."))
+  (:documentation "A system installing from a lock file (pylock.toml) shares a
+venv with other systems, or a system joins a venv that holds a locked one.
+A lock installs exact versions alone. Restart: USE-SEPARATE-VENV.")
+  (:report (lambda (c s)
+             (format s "~A and ~{~A~^, ~} cannot share ~A: a system installing from a lock file needs a venv of its own. Restart: USE-SEPARATE-VENV."
+                     (requirements-error-owner c)
+                     (lock-needs-own-venv-others c)
                      (uiop:native-namestring (requirements-error-venv c))))))
 
 ;;; Executables
@@ -335,15 +369,19 @@ install) and a broken venv. Any other non-empty directory is left alone (error).
   (merge-pathnames (make-pathname :name (%owner-file-name owner) :type "sexp")
                    (%records-directory dir)))
 
-(defun %make-record (owner specs files)
-  (list :owner owner
-        :specs (copy-list specs)
-        :files (mapcar #'uiop:native-namestring files)
-        :file-contents (mapcar (lambda (f)
-                                 (unless (uiop:probe-file* f)
-                                   (%fail "Requirements file ~A not found." (uiop:native-namestring f)))
-                                 (uiop:read-file-string f))
-                               files)))
+(defun %make-record (owner specs files &optional lock)
+  (flet ((contents (f)
+           (unless (uiop:probe-file* f)
+             (%fail "Requirements file ~A not found." (uiop:native-namestring f)))
+           (uiop:read-file-string f)))
+    (when (and lock (or specs files))
+      (%fail "~A: a lock file installs alone; drop its packages and requirement files." owner))
+    (append (list :owner owner
+                  :specs (copy-list specs)
+                  :files (mapcar #'uiop:native-namestring files)
+                  :file-contents (mapcar #'contents files))
+            (when lock
+              (list :lock (uiop:native-namestring lock) :lock-contents (contents lock))))))
 
 (defun %read-record-file (path)
   "The record at PATH, or NIL: missing, or damaged (then it installs again)."
@@ -369,8 +407,88 @@ install) and a broken venv. Any other non-empty directory is left alone (error).
   "STORED was installed from RECORD's declared requirements. :EFFECTIVE
 (specs a USE-VALUE restart put in their place) is not compared."
   (and stored
-       (loop for key in '(:owner :specs :files :file-contents)
+       (loop for key in '(:owner :specs :files :file-contents :lock :lock-contents)
              always (equal (getf record key) (getf stored key)))))
+
+;;; Install lock: <venv>/.asdf-python/install.lock, created with O_EXCL
+;;; (OPEN :IF-EXISTS NIL), so one image at a time creates or installs
+;;; into a venv. The others wait; a lock older than *STALE-LOCK-AGE* was
+;;; left by a crashed image and is removed.
+
+(defvar *held-locks* '()
+  "Native namestrings of the venvs this thread holds the install lock of.")
+
+(defun %lock-file (dir)
+  (merge-pathnames "install.lock" (%records-directory dir)))
+
+(defun %try-lock (path token)
+  (ensure-directories-exist path)
+  (with-open-file (s path :direction :output :if-exists nil :if-does-not-exist :create)
+    (when s
+      (with-standard-io-syntax
+          (prin1 (list :token token :host (machine-instance)
+                       :lisp (lisp-implementation-type) :time (get-universal-time))
+                 s))
+      t)))
+
+(defun %lock-age (path)
+  "Seconds since PATH was written, or NIL when it is gone."
+  (handler-case (- (get-universal-time) (file-write-date path))
+    (file-error () nil)))
+
+(defun %remove-lock (path)
+  (handler-case (delete-file path)
+    (file-error () nil)))
+
+(defun %acquire-lock (dir token)
+  (let ((path (%lock-file dir))
+        (start (get-universal-time))
+        (noted nil))
+    (loop
+      (when (%try-lock path token)
+        (return path))
+      (let ((age (%lock-age path)))
+        (cond ((null age))                ; released meanwhile: try again
+              ((>= age *stale-lock-age*)
+               (%note "removing a stale install lock on ~A" (uiop:native-namestring dir))
+               (%remove-lock path))
+              (t
+               (unless noted
+                 (%note "waiting for another install into ~A" (uiop:native-namestring dir))
+                 (setf noted t))
+               (when (and *lock-wait* (>= (- (get-universal-time) start) *lock-wait*))
+                 (restart-case (error 'venv-locked :venv dir
+                                                   :holder (let ((r (%read-record-file path)))
+                                                             (and r (list :host (getf r :host)
+                                                                          :lisp (getf r :lisp)))))
+                   (wait ()
+                     :report "Keep waiting."
+                     (setf start (get-universal-time)))
+                   (break-lock ()
+                     :report "Remove the lock and take it."
+                     (%remove-lock path))))
+               (sleep 0.2)))))))
+
+(defun %release-lock (path token)
+  (when (equal (getf (%read-record-file path) :token) token)
+    (%remove-lock path)))
+
+(defun call-with-venv-lock (venv thunk)
+  (let* ((dir (venv-directory venv))
+         (key (uiop:native-namestring dir)))
+    (if (member key *held-locks* :test #'string=)
+        (funcall thunk)
+        (let* ((token (format nil "~36R-~36R" (get-universal-time)
+                              (random (expt 36 10) (make-random-state t))))
+               (path (%acquire-lock dir token))
+               (*held-locks* (cons key *held-locks*)))
+          (unwind-protect (funcall thunk)
+            (%release-lock path token))))))
+
+(defmacro with-venv-lock ((&optional venv) &body body)
+  "Run BODY holding VENV's install lock: no other image creates or installs
+into it meanwhile. Nested uses for the same venv share the lock."
+  `(call-with-venv-lock ,venv (lambda () ,@body)))
 
 (defun %record-effective-specs (record)
   (getf record :effective (getf record :specs)))
@@ -482,12 +600,13 @@ left there no longer pass its requirements. Nothing installs yet. → TARGET."
       (remove nil (mapcar #'%read-record-file
                           (uiop:directory-files dir (make-pathname :name :wild :type "sexp")))))))
 
-(defun requirements-installed-p (owner specs &key files venv)
-  "True when OWNER's SPECS and FILES (contents included) were installed in
-VENV, or in the venv OWNER was split into."
+(defun requirements-installed-p (owner specs &key files lock venv)
+  "True when OWNER's SPECS and FILES (or LOCK), contents included, were
+installed in VENV, or in the venv OWNER was split into."
   (let ((dir (requirements-venv owner venv)))
     (and (venv-exists-p dir)
-         (%record-matches-p (%make-record owner specs (mapcar #'pathname files))
+         (%record-matches-p (%make-record owner specs (mapcar #'pathname files)
+                                          (and lock (pathname lock)))
                             (%read-record-file (%record-file dir owner))))))
 
 (defun forget-requirements (owner &optional venv)
@@ -511,7 +630,44 @@ requirements. Installed packages stay. → T when there was one."
   (let ((*read-eval* nil))
     (uiop:ensure-list (read *query-io*))))
 
-(defun %install (dir owner specs files)
+(defun %pip-major (dir)
+  "Major version of pip in DIR, or NIL."
+  (multiple-value-bind (out code)
+      (%run-1 (list (uiop:native-namestring (venv-python dir)) "-m" "pip" "--version"))
+    (when (and (eql code 0) (> (length out) 4) (string= "pip " out :end2 4))
+      (parse-integer out :start 4 :junk-allowed t))))
+
+(defun %install-lock (dir owner lock)
+  "Install OWNER's LOCK file (pylock.toml) into DIR, alone."
+  (let ((installer (installer)))
+    (when (eq installer :pip)
+      (%ensure-pip dir)
+      (let ((major (%pip-major dir)))
+        (when (and major (< major 26))
+          (%fail "pip ~D cannot install from ~A: use uv (ASDF-PYTHON:*INSTALLER* :UV) or pip 26+."
+                 major (uiop:native-namestring lock)))))
+    (%note "installing ~A of ~A into ~A" (file-namestring lock) owner (uiop:native-namestring dir))
+    (let ((command (install-command dir nil (list lock) :installer installer)))
+      (multiple-value-bind (out code) (%run-1 command)
+        (unless (eql code 0)
+          (error 'requirements-install-failed :command command :exit-code code
+                                              :output out :owner owner :venv dir))))))
+
+(defun %install (dir owner specs files lock)
+  "Install OWNER's requirements into DIR: LOCK alone, else SPECS and FILES
+with every other owner's (%INSTALL-JOINT). A lock never shares a venv."
+  (let* ((others (remove owner (venv-requirements dir)
+                         :key (lambda (r) (getf r :owner)) :test #'equal))
+         (locked (remove-if-not (lambda (r) (getf r :lock)) others)))
+    (flet ((owners (records) (mapcar (lambda (r) (getf r :owner)) records)))
+      (cond ((and lock others)
+             (error 'lock-needs-own-venv :owner owner :venv dir :others (owners others)))
+            (lock (%install-lock dir owner lock))
+            (locked
+             (error 'lock-needs-own-venv :owner owner :venv dir :others (owners locked)))
+            (t (%install-joint dir owner specs files))))))
+
+(defun %install-joint (dir owner specs files)
   "Install OWNER's SPECS and FILES into DIR, passing every other owner's
 requirements and the venv's pins. A failure signals REQUIREMENTS-CONFLICT
 when OWNER's own requirements resolve alone (dry run), naming the owners it
@@ -554,86 +710,98 @@ clashes with; otherwise REQUIREMENTS-INSTALL-FAILED."
                     (error 'requirements-install-failed :command command :exit-code code
                                                         :output out :owner owner :venv dir))))))))))
 
-(defun install-requirements (specs &key files venv (owner "user") force)
+(defun install-requirements (specs &key files lock venv (owner "user") force)
   "Install requirement SPECS (pip strings: \"numpy>=2\", a wheel path, ...)
-and requirement FILES into VENV (or the venv OWNER was split into), creating
-it first, unless OWNER's record already matches. → venv directory, and T
-when an install ran.
+and requirement FILES, or a LOCK file (pylock.toml) alone, into VENV (or the
+venv OWNER was split into), creating it first, unless OWNER's record already
+matches. → venv directory, and T when an install ran.
+
+One image at a time creates or installs into a venv (WITH-VENV-LOCK);
+waiting longer than *LOCK-WAIT* signals VENV-LOCKED.
 
 A failed install signals REQUIREMENTS-INSTALL-FAILED, or REQUIREMENTS-CONFLICT
 when OWNER's requirements resolve alone but not with the other systems in
-the venv. Restarts:
+the venv; LOCK-NEEDS-OWN-VENV when a lock would share a venv. Restarts:
   RETRY             install again
   USE-VALUE specs   install these instead (kept until the declared ones change)
   ADD-CONSTRAINTS   pin versions for the venv (-c), then install again
   ADD-OVERRIDES     uv only: force versions over declared bounds, then again
-  USE-SEPARATE-VENV conflict only: move OWNER into its own venv (kept)
+  USE-SEPARATE-VENV conflict or shared lock: move OWNER into its own venv (kept)
   CONTINUE          go on without
 *ON-CONFLICT* :SPLIT picks USE-SEPARATE-VENV itself. With policy :NEVER:
 CONTINUE and INSTALL (install anyway)."
   (let ((split (%split-target (venv-directory venv) owner)))
     (when split
       (return-from install-requirements
-        (install-requirements specs :files files :venv split :owner owner :force force))))
+        (install-requirements specs :files files :lock lock :venv split :owner owner :force force))))
   (let* ((dir (venv-directory venv))
          (files (mapcar #'pathname files))
-         (record (%make-record owner specs files))
+         (lock (and lock (pathname lock)))
+         (record (%make-record owner specs files lock))
          (effective specs))
-    (when (and (not force)
-               (venv-exists-p dir)
-               (%record-matches-p record (%read-record-file (%record-file dir owner))))
-      (return-from install-requirements (values dir nil)))
-    (when (eq (%install-policy) :never)
-      (restart-case (error 'requirements-not-installed :owner owner :venv dir)
-        (continue ()
-          :report "Go on without installing them."
+    (flet ((installed-p ()
+             (and (not force)
+                  (venv-exists-p dir)
+                  (%record-matches-p record (%read-record-file (%record-file dir owner))))))
+      (when (installed-p)
+        (return-from install-requirements (values dir nil)))
+      (when (eq (%install-policy) :never)
+        (restart-case (error 'requirements-not-installed :owner owner :venv dir)
+          (continue ()
+            :report "Go on without installing them."
+            (return-from install-requirements (values dir nil)))
+          (install ()
+            :report "Install them anyway.")))
+      (with-venv-lock (dir)
+        ;; Another image may have installed the same while this one waited.
+        (when (installed-p)
           (return-from install-requirements (values dir nil)))
-        (install ()
-          :report "Install them anyway.")))
-    (ensure-venv dir)
-    (loop
-      (restart-case
-          (handler-bind ((requirements-conflict
-                           (lambda (c)
-                             (when (eq (%on-conflict) :split)
-                               (let ((r (find-restart 'use-separate-venv c)))
-                                 (when r (invoke-restart r nil)))))))
-            (%install dir owner effective files)
-            (%write-record dir (if (equal effective specs)
-                                   record
-                                   (append record (list :effective effective))))
-            (return (values dir t)))
-        (retry ()
-          :report "Run the install again.")
-        (use-value (new-specs)
-          :report (lambda (s)
-                    (format s "Install other requirement specs for ~A (kept until its declared ones change)."
-                            owner))
-          :interactive (lambda () (list (%read-specs "Requirement specs (a string or a list of strings): ")))
-          (setf effective (uiop:ensure-list new-specs)))
-        (add-constraints (pins)
-          :report "Pin versions for the whole venv (constraints), then install again."
-          :interactive (lambda () (list (%read-specs "Constraints, e.g. (\"numpy==1.26.4\"): ")))
-          (add-venv-constraints (uiop:ensure-list pins) dir))
-        (add-overrides (pins)
-          :test (lambda (c) (declare (ignore c)) (eq (installer) :uv))
-          :report "Force versions for the whole venv over declared bounds (uv overrides), then install again."
-          :interactive (lambda () (list (%read-specs "Overrides, e.g. (\"numpy==2.1.0\"): ")))
-          (add-venv-overrides (uiop:ensure-list pins) dir))
-        (use-separate-venv (&optional target)
-          :test (lambda (c) (or (null c) (typep c 'requirements-conflict)))
-          :report (lambda (s) (format s "Move ~A into a venv of its own (kept)." owner))
-          :interactive (lambda ()
-                         (format *query-io* "Venv name or path (empty: ~A): " (%owner-file-name owner))
-                         (force-output *query-io*)
-                         (let ((line (read-line *query-io*)))
-                           (list (and (plusp (length line)) line))))
-          (let ((target (split-requirements owner :venv dir :target target)))
-            (%note "~A moves to its own venv ~A" owner (uiop:native-namestring target))
-            (return (install-requirements specs :files files :venv target :owner owner :force force))))
-        (continue ()
-          :report "Go on without installing them."
-          (return (values dir nil)))))))
+        (ensure-venv dir)
+        (loop
+          (restart-case
+              (handler-bind (((or requirements-conflict lock-needs-own-venv)
+                               (lambda (c)
+                                 (when (eq (%on-conflict) :split)
+                                   (let ((r (find-restart 'use-separate-venv c)))
+                                     (when r (invoke-restart r nil)))))))
+                (%install dir owner effective files lock)
+                (%write-record dir (if (equal effective specs)
+                                       record
+                                       (append record (list :effective effective))))
+                (return (values dir t)))
+            (retry ()
+              :report "Run the install again.")
+            (use-value (new-specs)
+              :report (lambda (s)
+                        (format s "Install other requirement specs for ~A (kept until its declared ones change)."
+                                owner))
+              :interactive (lambda () (list (%read-specs "Requirement specs (a string or a list of strings): ")))
+              (setf effective (uiop:ensure-list new-specs)))
+            (add-constraints (pins)
+              :report "Pin versions for the whole venv (constraints), then install again."
+              :interactive (lambda () (list (%read-specs "Constraints, e.g. (\"numpy==1.26.4\"): ")))
+              (add-venv-constraints (uiop:ensure-list pins) dir))
+            (add-overrides (pins)
+              :test (lambda (c) (declare (ignore c)) (eq (installer) :uv))
+              :report "Force versions for the whole venv over declared bounds (uv overrides), then install again."
+              :interactive (lambda () (list (%read-specs "Overrides, e.g. (\"numpy==2.1.0\"): ")))
+              (add-venv-overrides (uiop:ensure-list pins) dir))
+            (use-separate-venv (&optional target)
+              :test (lambda (c) (or (null c) (typep c '(or requirements-conflict lock-needs-own-venv))))
+              :report (lambda (s) (format s "Move ~A into a venv of its own (kept)." owner))
+              :interactive (lambda ()
+                             (format *query-io* "Venv name or path (empty: ~A): " (%owner-file-name owner))
+                             (force-output *query-io*)
+                             (let ((line (read-line *query-io*)))
+                               (list (and (plusp (length line)) line))))
+              (let ((target (split-requirements owner :venv dir :target target)))
+                (%note "~A moves to its own venv ~A" owner (uiop:native-namestring target))
+                (return-from install-requirements
+                  (install-requirements specs :files files :lock lock :venv target
+                                              :owner owner :force force))))
+            (continue ()
+              :report "Go on without installing them."
+              (return-from install-requirements (values dir nil)))))))))
 
 ;;; For wrappers: running Python in the venv
 
