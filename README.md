@@ -1,11 +1,9 @@
 # asdf-python
 
 An ASDF component that installs a system's Python packages into a venv at
-ASDF load. By default every system shares one venv. It is a low-level
-helper for CPython wrappers (py4cl2, py4cl2-cffi, others): they only need to
-know which interpreter to run.
-
-It depends on ASDF and UIOP only.
+ASDF load. By default all systems share one venv. It is a low-level helper
+for CPython wrappers (py4cl2, py4cl2-cffi, and others): they ask it for the
+interpreter path. Depends on ASDF/UIOP only.
 
 ```lisp
 (defsystem "music-analysis"
@@ -17,101 +15,93 @@ It depends on ASDF and UIOP only.
                (:file "analysis")))   ; may call Python at compile time
 ```
 
-`(asdf:load-system "music-analysis")` creates the venv if it is missing,
-installs what is not there yet, then compiles the files after the component.
-Later loads only compare a small record file and skip the installer.
+`(asdf:load-system "music-analysis")` creates the venv if it is missing and
+installs what is not there yet. The files after the component then compile.
+Later loads compare a record file and skip the installer.
 
 ## Component options
 
-| Option | Meaning |
-| --- | --- |
-| `:packages ("numpy>=2" ...)` | Requirement strings, as pip takes them (a version range, `pkg @ git+https://…`, a wheel path). |
-| `:file "requirements.txt"` / `:files (...)` | Requirement files, relative to the system. Their contents count: edit one and it installs again. |
-| `:venv "name"` / `:venv "/abs/path"` / `:venv :system` | Use a different venv: a name under the venv root, a path, or `<system>/.venv/`. Default: `"default"`, the shared one. |
-| `:optional t` | If Python is missing or the install fails, warn (`python-requirements-missing`) and load without it. |
+- `:packages ("numpy>=2" …)`: requirement strings, as pip takes them (`pkg @ git+https://…`, a wheel path).
+- `:file "requirements.txt"` / `:files (…)`: relative to the system. A changed file installs again.
+- `:venv "name"` (under the venv root), `"/abs/path"`, or `:system` (`<system>/.venv/`). Default: `"default"`, shared.
+- `:optional t`: no Python or a failed install → warning `python-requirements-missing`; the system loads without it.
 
-## Settings at load time
+## Settings
 
-Bind the specials around `load-system`, or set the environment variables
-before starting Lisp. If neither is set, the default in the last column
-applies.
+Read at load: bind the special around `load-system`, or set the variable before Lisp starts.
 
 | Special | Environment | Default |
 | --- | --- | --- |
-| `*venv*` (name or path; overrides a component's `:venv`) | `ASDF_PYTHON_VENV` | component `:venv`, then `"default"` |
+| `*venv*` (name or path, overrides `:venv`) | `ASDF_PYTHON_VENV` | component `:venv`, then `"default"` |
 | `*venv-root*` | `ASDF_PYTHON_VENV_ROOT` | `$XDG_CACHE_HOME/common-lisp/asdf-python/venvs/` |
-| `*python*` (command, path, or a uv version like `"3.12"`) | `ASDF_PYTHON` | uv's choice, or `python3` / `python` |
-| `*installer*` (`:uv`, `:pip`, `:auto`) | `ASDF_PYTHON_INSTALLER` | `:auto`: uv when it is on `PATH` |
-| `*install-policy*` (`:install`, `:never`) | `ASDF_PYTHON_INSTALL_POLICY` | `:install` |
-| `*install-args*` (list) | `ASDF_PYTHON_INSTALL_ARGS` (space separated) | none |
-| `*verbose*` | | `t`: one line when it creates or installs |
+| `*python*` (command, path, uv version `"3.12"`) | `ASDF_PYTHON` | uv's choice, or `python3` / `python` |
+| `*installer*` `:uv` / `:pip` / `:auto` | `ASDF_PYTHON_INSTALLER` | `:auto` (uv when on `PATH`) |
+| `*install-policy*` `:install` / `:never` | `ASDF_PYTHON_INSTALL_POLICY` | `:install` |
+| `*install-args*` | `ASDF_PYTHON_INSTALL_ARGS` (space separated) | none |
+| `*verbose*` | | `t`: one line per create / install |
 
 ```lisp
-(let ((asdf-python:*venv* "/srv/app/.venv")          ; deploy: one venv for all
+(let ((asdf-python:*venv* "/srv/app/.venv")
       (asdf-python:*install-args* '("--index-url" "https://pypi.internal/simple")))
   (asdf:load-system "music-analysis"))
 ```
 
-`:never` only checks. Use it for offline or deployed images: if something is
-missing it signals `requirements-not-installed`, with the restarts
-`continue` (load anyway) and `install`.
-
-An existing venv keeps the Python it was made with. To change it, delete the
-venv with `(asdf-python:delete-venv)`.
+An existing venv keeps its Python. To change it, run `delete-venv` and load again.
 
 ## Sharing one venv
 
-Each component leaves a record in `<venv>/.asdf-python/`. When one system
-installs, the requirements of every system recorded in that venv are passed
-along with its own. The resolver sees all of them together, so a new system
-can't quietly downgrade another system's pins: a real conflict fails the
-install. When that happens, give the system its own `:venv`.
+Each component writes a record to `<venv>/.asdf-python/`. An install also
+passes the requirements of every other recorded system, so the resolver sees
+them together. A new system then can't quietly downgrade another's pins: a
+real conflict fails the install, and the fix is a separate `:venv`. A failed
+install records nothing. `forget-requirements` removes a record and leaves
+the packages installed.
 
-A failed install writes no record. `forget-requirements` removes a record;
-the packages stay installed.
-
-## For wrapper libraries
+## For wrappers
 
 ```lisp
-(asdf-python:system-venv "music-analysis")          ; → #P".../venvs/default/"
 (asdf-python:venv-python (asdf-python:system-venv "music-analysis"))
-;; py4cl2:
+;; py4cl2
 (setf py4cl2:*python-command*
       (namestring (asdf-python:venv-python (asdf-python:system-venv "music-analysis"))))
-
 (asdf-python:venv-python-info)
 ;; → (:version "3.13.7" :executable … :prefix … :base-prefix … :purelib … :platlib …
 ;;    :include … :libdir … :ldlibrary "libpython3.13.dylib" :soabi …)
 ```
 
-`:libdir`, `:ldlibrary` and `:include` are what an embedding (CFFI) wrapper
-needs to find libpython. `:purelib` is the site-packages directory to put
-on `sys.path`.
+An embedding (CFFI) wrapper finds libpython with `:libdir`, `:ldlibrary`
+and `:include`, and puts `:purelib` on `sys.path`. For child processes:
+`venv-environment` (`VIRTUAL_ENV`, `PATH`), `with-venv-environment` and
+`activate-venv`.
 
-For child processes, `venv-environment` returns `VIRTUAL_ENV` and `PATH`.
-`with-venv-environment` sets them for a dynamic extent, and `activate-venv`
-sets them for good.
+## When it fails
 
-Without a component, the same works from plain code:
-`(asdf-python:install-requirements '("six") :owner "my-tool")`, plus
-`ensure-venv`, `delete-venv` and `requirements-installed-p`.
+| Condition | Restarts |
+| --- | --- |
+| `python-not-found` | `use-value` (an interpreter) |
+| `venv-creation-failed`, `requirements-install-failed` (`python-command-failed`: command, exit code, output) | `retry` |
+| `requirements-not-installed` (policy `:never`) | `continue` (load without), `install` |
 
-## Errors
+All of them are `asdf-python-error`. A non-empty directory that is not a
+venv is never replaced. `delete-venv` only deletes a directory that has
+`pyvenv.cfg`.
 
-Conditions follow CLHS 9: `asdf-python-error` is the base class, with
-`python-not-found` (restart `use-value`), `venv-creation-failed` and
-`requirements-install-failed` (both `python-command-failed`, restart `retry`,
-and they carry the command and its output), and `requirements-not-installed`.
-asdf-python never replaces a non-empty directory that is not a venv.
+## API
 
-## Not yet
-
-- Locking for concurrent installs into one venv with pip. uv locks the
-  environment itself.
-- Lock files (`uv.lock`, `pylock.toml`).
+- `ensure-venv`, `delete-venv`, `install-requirements`, `requirements-installed-p`, `forget-requirements`, `venv-requirements`
+- `venv-directory`, `venv-root`, `venv-bin-directory`, `venv-python`, `venv-exists-p`, `venv-python-info`
+- `venv-environment`, `with-venv-environment`, `activate-venv`
+- `system-venv`, `ensure-python-requirements`, `python-requirements-venv`
+- `installer`, `find-executable`, `venv-create-command`, `install-command`
 
 ## Tests
 
-`cl-repo test`. The venv tests build two small wheels locally and install
-them with `--no-index`, so they need no network. They run once with pip and
-once with uv. A leg is skipped when its tool is not on the host.
+`cl-repo test`. The tests build two small wheels and install them with
+`--no-index` (no network), once with pip and once with uv. When a tool is
+missing on the host, its leg is skipped.
+
+OCI: `ghcr.io/egao1980/cl-systems/asdf-python:0.1.0`
+
+## License
+
+MIT
