@@ -17,8 +17,12 @@
         (ok (dir= (ap:venv-directory) #p"/tmp/root/shared/") "*venv*"))
       (with-env ("ASDF_PYTHON_VENV" "/srv/venv")
         (ok (dir= (ap:venv-directory) #p"/srv/venv/") "$ASDF_PYTHON_VENV")))
-    (ok (dir= (ap:venv-python "/v")
-              #+windows #p"/v/Scripts/python.exe" #-windows #p"/v/bin/python")))
+    (let ((python (ap:venv-python "/v")))
+      (ok (equal (pathname-name python) "python"))
+      (ok (equal (pathname-type python) (if (uiop:os-windows-p) "exe" nil))
+          (format nil "type of ~S" python))
+      (ok (equal (car (last (pathname-directory python))) (if (uiop:os-windows-p) "Scripts" "bin"))
+          (format nil "directory of ~S ~S" python (pathname-directory python)))))
   (let ((ap:*venv-root* nil))
     (with-env ("ASDF_PYTHON_VENV_ROOT" "/tmp/envroot")
       (ok (dir= (ap:venv-root) #p"/tmp/envroot/") "$ASDF_PYTHON_VENV_ROOT"))
@@ -40,19 +44,19 @@
     (ok (signals (ap::%install-policy) 'ap:asdf-python-error))))
 
 (deftest find-executable
-  #-windows (ok (ap:find-executable "sh"))
+  (unless (uiop:os-windows-p) (ok (ap:find-executable "sh")))
   (ok (null (ap:find-executable "asdf-python-no-such-command-xyz")))
   (ok (null (ap:find-executable "/no/such/dir/python"))))
 
 (deftest commands
   (let ((ap:*python* "3.12"))
     (let ((cmd (ap:venv-create-command #p"/v/" :installer :uv)))
-      (ok (equal (subseq cmd 1) '("venv" "--python" "3.12" "/v")) "uv venv")))
+      (ok (equal (subseq cmd 1) (list "venv" "--python" "3.12" (ap::%native-directory #p"/v/"))) "uv venv")))
   (let ((cmd (ap:install-command #p"/v/" '("numpy>=2") '(#p"/r/req.txt")
                                  :installer :uv :args '("--no-index"))))
     (ok (equal (subseq cmd 1)
                (list "pip" "install" "--python" (uiop:native-namestring (ap:venv-python #p"/v/"))
-                     "--no-index" "-r" "/r/req.txt" "numpy>=2"))))
+                     "--no-index" "-r" (uiop:native-namestring #p"/r/req.txt") "numpy>=2"))))
   (let ((cmd (ap:install-command #p"/v/" '("six") nil :installer :pip :args nil)))
     (ok (equal cmd (list (uiop:native-namestring (ap:venv-python #p"/v/"))
                          "-m" "pip" "install" "--disable-pip-version-check" "six")))))
@@ -131,6 +135,7 @@
 
 (deftest venv-environment
   (let ((env (ap:venv-environment #p"/v/")))
-    (ok (string= (cdr (assoc "VIRTUAL_ENV" env :test #'string=)) "/v"))
+    (ok (string= (cdr (assoc "VIRTUAL_ENV" env :test #'string=))
+                 (ap::%native-directory #p"/v/")))
     (ok (eql 0 (search (ap::%native-directory (ap:venv-bin-directory #p"/v/"))
                        (cdr (assoc "PATH" env :test #'string=)))))))

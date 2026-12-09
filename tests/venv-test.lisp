@@ -35,8 +35,15 @@
            (with-env ("ASDF_PYTHON_VENV" "")
              ,@body))))))
 
+(defun host-python-makes-venvs-p ()
+  "Debian/Ubuntu split ensurepip into python3-venv: without it `python -m venv` fails."
+  (zerop (nth-value 2 (uiop:run-program (list (host-python) "-c" "import ensurepip")
+                                        :ignore-error-status t :output nil :error-output nil))))
+
 (defun skip-reason (installer)
   (cond ((null (host-python)) "no Python on this host")
+        ((and (eq installer :pip) (not (host-python-makes-venvs-p)))
+         "host Python has no ensurepip (python3-venv)")
         ((and (eq installer :uv) (null (ap:find-executable "uv"))) "no uv on this host")))
 
 (deftest-parametrize shared-venv
@@ -67,7 +74,7 @@
             (ok (not (ap:venv-exists-p dir))))))))
 
 (deftest load-system
-  (let ((reason (skip-reason :pip)))
+  (let ((reason (skip-reason (if (ap:find-executable "uv") :uv :pip))))
     (if reason
         (skip reason)
         (with-test-venvs (root nil)
@@ -82,7 +89,7 @@
               (ok (venv-imports-p dir "asdfpy_alpha" "asdfpy_beta"))))))))
 
 (deftest venv-environment-for-children
-  (let ((reason (skip-reason :pip)))
+  (let ((reason (skip-reason (if (ap:find-executable "uv") :uv :pip))))
     (if reason
         (skip reason)
         (with-test-venvs (root nil)
