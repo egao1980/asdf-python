@@ -34,6 +34,12 @@ NIL: $ASDF_PYTHON_INSTALL_POLICY (install, never), then :INSTALL.")
   "Extra arguments for every install command, e.g. (\"--index-url\" \"...\").
 NIL: $ASDF_PYTHON_INSTALL_ARGS split on spaces.")
 
+(defvar *on-conflict* nil
+  "What a version conflict with other systems in a shared venv does. :ERROR
+signals REQUIREMENTS-CONFLICT, whose restarts split, re-pin or override.
+:SPLIT moves the system into its own venv (USE-SEPARATE-VENV), for builds
+nobody watches. NIL: $ASDF_PYTHON_ON_CONFLICT (error, split), then :ERROR.")
+
 (defvar *verbose* t
   "T: one line on *STANDARD-OUTPUT* when a venv is created or packages install.")
 
@@ -79,6 +85,21 @@ NIL: $ASDF_PYTHON_INSTALL_ARGS split on spaces.")
 (define-condition requirements-install-failed (python-command-failed)
   ((owner :initarg :owner :reader requirements-error-owner)
    (venv :initarg :venv :reader requirements-error-venv)))
+
+(define-condition requirements-conflict (requirements-install-failed)
+  ((specs :initarg :specs :reader requirements-conflict-specs)
+   (conflicting-owners :initarg :conflicting-owners :reader requirements-conflict-owners))
+  (:documentation "OWNER's requirements resolve on their own but not together with
+those of CONFLICTING-OWNERS, already in the same venv.")
+  (:report (lambda (c s)
+             (format s "Python requirements of ~A conflict with those of ~{~A~^, ~} in ~A.~%  ~A wants: ~{~A~^ ~}~%"
+                     (requirements-error-owner c)
+                     (requirements-conflict-owners c)
+                     (uiop:native-namestring (requirements-error-venv c))
+                     (requirements-error-owner c)
+                     (requirements-conflict-specs c))
+             (format s "Restarts: USE-SEPARATE-VENV, USE-VALUE (other specs), ADD-CONSTRAINTS, ADD-OVERRIDES (uv).~%~A"
+                     (python-command-failed-output c)))))
 
 (define-condition requirements-not-installed (asdf-python-error)
   ((owner :initarg :owner :reader requirements-error-owner)
@@ -134,6 +155,14 @@ is checked as given. Symlinks are kept, so a venv made from
     (case p
       ((:install :never) p)
       (t (%fail "Unknown install policy ~S: use :INSTALL or :NEVER." p)))))
+
+(defun %on-conflict ()
+  (let ((p (or *on-conflict*
+               (let ((e (%env "ASDF_PYTHON_ON_CONFLICT"))) (and e (%keyword e)))
+               :error)))
+    (case p
+      ((:error :split) p)
+      (t (%fail "Unknown conflict policy ~S: use :ERROR or :SPLIT." p)))))
 
 (defun %install-args ()
   (or *install-args*
@@ -203,23 +232,31 @@ name under VENV-ROOT. NIL: *VENV*, $ASDF_PYTHON_VENV, then \"default\"."
 
 ;;; Commands
 
-(defun venv-create-command (dir &key (installer (installer)) clear)
-  "Command list creating a venv in DIR. CLEAR replaces a broken one."
+(defun venv-create-command (dir &key (installer (installer)) existing)
+  "Command list creating a venv in DIR. EXISTING: DIR is there already (a
+broken venv, or only asdf-python's records); its files are kept."
   (let ((dir (%native-directory dir))
         (request (%python-request)))
     (ecase installer
-      (:uv `(,(%uv) "venv" ,@(when clear '("--clear"))
+      (:uv `(,(%uv) "venv" ,@(when existing '("--allow-existing"))
              ,@(when request (list "--python" request)) ,dir))
-      (:pip `(,(%base-python) "-m" "venv" ,@(when clear '("--clear")) ,dir)))))
+      (:pip `(,(%base-python) "-m" "venv" ,dir)))))
 
-(defun install-command (venv specs files &key (installer (installer)) (args (%install-args)))
-  "Command list installing SPECS and requirement FILES into VENV."
+(defun install-command (venv specs files &key (installer (installer)) (args (%install-args))
+                                           dry-run constraints overrides)
+  "Command list installing SPECS and requirement FILES into VENV. DRY-RUN only
+resolves. CONSTRAINTS / OVERRIDES are files: -c (pip, uv) and --override (uv)."
+  (when (and overrides (eq installer :pip))
+    (%fail "pip has no overrides: use uv (ASDF-PYTHON:*INSTALLER* :UV), or constraints."))
   (let ((python (uiop:native-namestring (venv-python venv)))
-        (reqs (append (loop for f in files append (list "-r" (uiop:native-namestring f)))
+        (dry (when dry-run '("--dry-run")))
+        (reqs (append (loop for f in constraints append (list "-c" (uiop:native-namestring f)))
+                      (loop for f in overrides append (list "--override" (uiop:native-namestring f)))
+                      (loop for f in files append (list "-r" (uiop:native-namestring f)))
                       specs)))
     (ecase installer
-      (:uv `(,(%uv) "pip" "install" "--python" ,python ,@args ,@reqs))
-      (:pip `(,python "-m" "pip" "install" "--disable-pip-version-check" ,@args ,@reqs)))))
+      (:uv `(,(%uv) "pip" "install" "--python" ,python ,@dry ,@args ,@reqs))
+      (:pip `(,python "-m" "pip" "install" "--disable-pip-version-check" ,@dry ,@args ,@reqs)))))
 
 (defun %run-1 (command)
   "→ output and exit code; a program that is not there gives code -1."
@@ -246,19 +283,29 @@ name under VENV-ROOT. NIL: *VENV*, $ASDF_PYTHON_VENV, then \"default\"."
 (defun %directory-empty-p (dir)
   (and (null (uiop:directory-files dir)) (null (uiop:subdirectories dir))))
 
+(defun %only-records-p (dir)
+  "DIR holds nothing but asdf-python's .asdf-python/."
+  (and (null (uiop:directory-files dir))
+       (equal (mapcar (lambda (d) (car (last (pathname-directory d))))
+                      (uiop:subdirectories dir))
+              '(".asdf-python"))))
+
 (defun ensure-venv (&optional venv)
-  "Create VENV unless it has an interpreter. → its directory. A non-empty
-directory that is not a venv is left alone (error)."
+  "Create VENV unless it has an interpreter. → its directory. Files already
+there are kept: asdf-python's records (pins or splits set before the first
+install) and a broken venv. Any other non-empty directory is left alone (error)."
   (let ((dir (venv-directory venv)))
     (unless (venv-exists-p dir)
-      (let ((clear (and (uiop:directory-exists-p dir)
-                        (not (%directory-empty-p dir)))))
-        (when (and clear (not (uiop:probe-file* (merge-pathnames "pyvenv.cfg" dir))))
+      (let ((existing (and (uiop:directory-exists-p dir)
+                           (not (%directory-empty-p dir)))))
+        (when (and existing
+                   (not (uiop:probe-file* (merge-pathnames "pyvenv.cfg" dir)))
+                   (not (%only-records-p dir)))
           (%fail "~A exists and is not a venv; asdf-python will not replace it."
                  (uiop:native-namestring dir)))
-        (ensure-directories-exist (uiop:pathname-parent-directory-pathname dir))
+        (ensure-directories-exist dir)
         (%note "creating venv ~A" (uiop:native-namestring dir))
-        (%run (venv-create-command dir :clear clear) 'venv-creation-failed :venv dir)))
+        (%run (venv-create-command dir :existing existing) 'venv-creation-failed :venv dir)))
     dir))
 
 (defun delete-venv (&optional venv)
@@ -306,14 +353,127 @@ directory that is not a venv is left alone (error)."
                   (let ((*read-eval* nil)) (read in nil nil)))))
     ((or reader-error end-of-file) () nil)))
 
-(defun %write-record (dir record)
-  (let* ((path (%record-file dir (getf record :owner)))
-         (tmp (make-pathname :type "tmp" :defaults path)))
+(defun %write-sexp (path form)
+  "Write FORM to PATH through a temporary file."
+  (let ((tmp (make-pathname :type "tmp" :defaults path)))
     (ensure-directories-exist path)
     (with-open-file (out tmp :direction :output :if-exists :supersede)
-      (with-standard-io-syntax (prin1 record out) (terpri out)))
+      (with-standard-io-syntax (prin1 form out) (terpri out)))
     (uiop:rename-file-overwriting-target tmp path)
     path))
+
+(defun %write-record (dir record)
+  (%write-sexp (%record-file dir (getf record :owner)) record))
+
+(defun %record-matches-p (record stored)
+  "STORED was installed from RECORD's declared requirements. :EFFECTIVE
+(specs a USE-VALUE restart put in their place) is not compared."
+  (and stored
+       (loop for key in '(:owner :specs :files :file-contents)
+             always (equal (getf record key) (getf stored key)))))
+
+(defun %record-effective-specs (record)
+  (getf record :effective (getf record :specs)))
+
+(defun %record-existing-files (record)
+  (remove-if-not #'uiop:probe-file*
+                 (mapcar #'uiop:parse-native-namestring (getf record :files))))
+
+;;; Splits: <venv>/.asdf-python/split/<owner>.sexp sends OWNER to another
+;;; venv for good, so a conflict is settled once, not on every load.
+
+(defun %split-file (dir owner)
+  (merge-pathnames (make-pathname :directory '(:relative "split")
+                                  :name (%owner-file-name owner) :type "sexp")
+                   (%records-directory dir)))
+
+(defun %split-target (dir owner)
+  (let ((r (%read-record-file (%split-file dir owner))))
+    (and r (uiop:ensure-directory-pathname (uiop:parse-native-namestring (getf r :venv))))))
+
+(defun requirements-venv (owner &optional venv)
+  "Venv OWNER's requirements go to: VENV, or the venv it was split into."
+  (let ((dir (venv-directory venv)))
+    (or (%split-target dir owner) dir)))
+
+(defun split-requirements (owner &key venv target)
+  "Send OWNER from VENV to TARGET (default: a venv named after OWNER under
+VENV-ROOT) from now on. OWNER's record in VENV is dropped, so the systems
+left there no longer pass its requirements. Nothing installs yet. → TARGET."
+  (let ((dir (venv-directory venv))
+        (target (venv-directory (or target (%owner-file-name owner)))))
+    (when (equal (uiop:native-namestring dir) (uiop:native-namestring target))
+      (%fail "~A cannot be split into the venv it is in (~A)." owner (uiop:native-namestring dir)))
+    (forget-requirements owner dir)
+    (%write-sexp (%split-file dir owner) (list :owner owner :venv (uiop:native-namestring target)))
+    target))
+
+(defun unsplit-requirements (owner &optional venv)
+  "Undo SPLIT-REQUIREMENTS: OWNER installs into VENV again. → T when it was split."
+  (let ((path (%split-file (venv-directory venv) owner)))
+    (when (uiop:probe-file* path)
+      (delete-file path)
+      t)))
+
+(defun venv-splits (&optional venv)
+  "Owners split out of VENV: ((owner . venv-directory) ...)."
+  (let ((dir (merge-pathnames "split/" (%records-directory (venv-directory venv)))))
+    (when (uiop:directory-exists-p dir)
+      (loop for path in (uiop:directory-files dir (make-pathname :name :wild :type "sexp"))
+            for r = (%read-record-file path)
+            when r
+              collect (cons (getf r :owner)
+                            (uiop:ensure-directory-pathname
+                             (uiop:parse-native-namestring (getf r :venv))))))))
+
+;;; Pins for a whole venv: constraints.txt (-c: narrows what may install)
+;;; and overrides.txt (uv --override: replaces declared bounds).
+
+(defun %pin-file (dir kind)
+  (merge-pathnames (ecase kind (:constraints "constraints.txt") (:overrides "overrides.txt"))
+                   (%records-directory dir)))
+
+(defun %read-pins (path)
+  (when (uiop:probe-file* path)
+    (remove "" (mapcar (lambda (l) (string-trim '(#\Space #\Tab #\Return) l))
+                       (uiop:read-file-lines path))
+            :test #'string=)))
+
+(defun %write-pins (path pins)
+  (cond (pins
+         (ensure-directories-exist path)
+         (with-open-file (out path :direction :output :if-exists :supersede)
+           (dolist (p pins) (write-line p out))))
+        ((uiop:probe-file* path) (delete-file path)))
+  pins)
+
+(defun venv-constraints (&optional venv)
+  "Constraint lines every install into VENV passes with -c."
+  (%read-pins (%pin-file (venv-directory venv) :constraints)))
+
+(defun (setf venv-constraints) (pins &optional venv)
+  (%write-pins (%pin-file (venv-directory venv) :constraints) pins))
+
+(defun add-venv-constraints (pins &optional venv)
+  "Add PINS (\"numpy==1.26.4\" ...) to VENV's constraints. → all of them."
+  (setf (venv-constraints venv)
+        (remove-duplicates (append (venv-constraints venv) pins) :test #'string= :from-end t)))
+
+(defun venv-overrides (&optional venv)
+  "Override lines every uv install into VENV passes with --override."
+  (%read-pins (%pin-file (venv-directory venv) :overrides)))
+
+(defun (setf venv-overrides) (pins &optional venv)
+  (%write-pins (%pin-file (venv-directory venv) :overrides) pins))
+
+(defun add-venv-overrides (pins &optional venv)
+  "Add PINS to VENV's overrides (uv only): they win over any declared bound. → all of them."
+  (setf (venv-overrides venv)
+        (remove-duplicates (append (venv-overrides venv) pins) :test #'string= :from-end t)))
+
+(defun %pin-files (dir kind)
+  (let ((path (%pin-file dir kind)))
+    (and (uiop:probe-file* path) (list path))))
 
 (defun venv-requirements (&optional venv)
   "Install records in VENV: plists (:OWNER :SPECS :FILES :FILE-CONTENTS)."
@@ -323,11 +483,12 @@ directory that is not a venv is left alone (error)."
                           (uiop:directory-files dir (make-pathname :name :wild :type "sexp")))))))
 
 (defun requirements-installed-p (owner specs &key files venv)
-  "True when OWNER's SPECS and FILES (contents included) were installed in VENV."
-  (let ((dir (venv-directory venv)))
+  "True when OWNER's SPECS and FILES (contents included) were installed in
+VENV, or in the venv OWNER was split into."
+  (let ((dir (requirements-venv owner venv)))
     (and (venv-exists-p dir)
-         (equal (%make-record owner specs files)
-                (%read-record-file (%record-file dir owner))))))
+         (%record-matches-p (%make-record owner specs (mapcar #'pathname files))
+                            (%read-record-file (%record-file dir owner))))))
 
 (defun forget-requirements (owner &optional venv)
   "Drop OWNER's record from VENV: later installs no longer pass its
@@ -344,19 +505,83 @@ requirements. Installed packages stay. → T when there was one."
       (unless (eql code 0)
         (%run (list python "-m" "ensurepip" "--upgrade") 'venv-creation-failed :venv dir)))))
 
+(defun %read-specs (prompt)
+  (format *query-io* prompt)
+  (force-output *query-io*)
+  (let ((*read-eval* nil))
+    (uiop:ensure-list (read *query-io*))))
+
+(defun %install (dir owner specs files)
+  "Install OWNER's SPECS and FILES into DIR, passing every other owner's
+requirements and the venv's pins. A failure signals REQUIREMENTS-CONFLICT
+when OWNER's own requirements resolve alone (dry run), naming the owners it
+clashes with; otherwise REQUIREMENTS-INSTALL-FAILED."
+  (let* ((others (remove owner (venv-requirements dir)
+                         :key (lambda (r) (getf r :owner)) :test #'equal))
+         (all-specs (remove-duplicates
+                     (append (loop for r in others append (%record-effective-specs r)) specs)
+                     :test #'equal :from-end t))
+         (all-files (remove-duplicates
+                     (append (loop for r in others append (%record-existing-files r)) files)
+                     :test #'equal :key #'uiop:native-namestring :from-end t))
+         (installer (installer))
+         (constraints (%pin-files dir :constraints))
+         (overrides (and (eq installer :uv) (%pin-files dir :overrides))))
+    (labels ((command (specs files &optional dry-run)
+             (install-command dir specs files :installer installer :dry-run dry-run
+                                              :constraints constraints :overrides overrides))
+           (resolves-p (specs files)
+             (eql 0 (nth-value 1 (%run-1 (command specs files t))))))
+      (when (or all-specs all-files)
+        (%note "installing requirements of ~A into ~A" owner (uiop:native-namestring dir))
+        (when (eq installer :pip) (%ensure-pip dir))
+        (let ((command (command all-specs all-files)))
+          (multiple-value-bind (out code) (%run-1 command)
+            (unless (eql code 0)
+              (let ((culprits
+                      (and others
+                           (resolves-p specs files)
+                           (or (loop for r in others
+                                     unless (resolves-p (append (%record-effective-specs r) specs)
+                                                        (append (%record-existing-files r) files))
+                                       collect (getf r :owner))
+                               ;; Only the whole set clashes.
+                               (mapcar (lambda (r) (getf r :owner)) others)))))
+                (if culprits
+                    (error 'requirements-conflict :command command :exit-code code :output out
+                                                  :owner owner :venv dir :specs specs
+                                                  :conflicting-owners culprits)
+                    (error 'requirements-install-failed :command command :exit-code code
+                                                        :output out :owner owner :venv dir))))))))))
+
 (defun install-requirements (specs &key files venv (owner "user") force)
   "Install requirement SPECS (pip strings: \"numpy>=2\", a wheel path, ...)
-and requirement FILES into VENV, creating it first, unless OWNER's record
-already matches. → venv directory, and T when an install ran.
+and requirement FILES into VENV (or the venv OWNER was split into), creating
+it first, unless OWNER's record already matches. → venv directory, and T
+when an install ran.
 
-Restarts: RETRY on a failed command; with policy :NEVER, CONTINUE (go on
-without) and INSTALL (install anyway)."
+A failed install signals REQUIREMENTS-INSTALL-FAILED, or REQUIREMENTS-CONFLICT
+when OWNER's requirements resolve alone but not with the other systems in
+the venv. Restarts:
+  RETRY             install again
+  USE-VALUE specs   install these instead (kept until the declared ones change)
+  ADD-CONSTRAINTS   pin versions for the venv (-c), then install again
+  ADD-OVERRIDES     uv only: force versions over declared bounds, then again
+  USE-SEPARATE-VENV conflict only: move OWNER into its own venv (kept)
+  CONTINUE          go on without
+*ON-CONFLICT* :SPLIT picks USE-SEPARATE-VENV itself. With policy :NEVER:
+CONTINUE and INSTALL (install anyway)."
+  (let ((split (%split-target (venv-directory venv) owner)))
+    (when split
+      (return-from install-requirements
+        (install-requirements specs :files files :venv split :owner owner :force force))))
   (let* ((dir (venv-directory venv))
          (files (mapcar #'pathname files))
-         (record (%make-record owner specs files)))
+         (record (%make-record owner specs files))
+         (effective specs))
     (when (and (not force)
                (venv-exists-p dir)
-               (equal record (%read-record-file (%record-file dir owner))))
+               (%record-matches-p record (%read-record-file (%record-file dir owner))))
       (return-from install-requirements (values dir nil)))
     (when (eq (%install-policy) :never)
       (restart-case (error 'requirements-not-installed :owner owner :venv dir)
@@ -366,26 +591,49 @@ without) and INSTALL (install anyway)."
         (install ()
           :report "Install them anyway.")))
     (ensure-venv dir)
-    (let* ((others (remove owner (venv-requirements dir)
-                           :key (lambda (r) (getf r :owner)) :test #'equal))
-           (all-specs (remove-duplicates
-                       (append (loop for r in others append (getf r :specs)) specs)
-                       :test #'equal :from-end t))
-           (all-files (remove-duplicates
-                       (append (loop for r in others
-                                     append (remove-if-not #'uiop:probe-file*
-                                                           (mapcar #'uiop:parse-native-namestring
-                                                                   (getf r :files))))
-                               files)
-                       :test #'equal :key #'uiop:native-namestring :from-end t))
-           (installer (installer)))
-      (when (or all-specs all-files)
-        (%note "installing requirements of ~A into ~A" owner (uiop:native-namestring dir))
-        (when (eq installer :pip) (%ensure-pip dir))
-        (%run (install-command dir all-specs all-files :installer installer)
-              'requirements-install-failed :owner owner :venv dir))
-      (%write-record dir record)
-      (values dir t))))
+    (loop
+      (restart-case
+          (handler-bind ((requirements-conflict
+                           (lambda (c)
+                             (when (eq (%on-conflict) :split)
+                               (let ((r (find-restart 'use-separate-venv c)))
+                                 (when r (invoke-restart r nil)))))))
+            (%install dir owner effective files)
+            (%write-record dir (if (equal effective specs)
+                                   record
+                                   (append record (list :effective effective))))
+            (return (values dir t)))
+        (retry ()
+          :report "Run the install again.")
+        (use-value (new-specs)
+          :report (lambda (s)
+                    (format s "Install other requirement specs for ~A (kept until its declared ones change)."
+                            owner))
+          :interactive (lambda () (list (%read-specs "Requirement specs (a string or a list of strings): ")))
+          (setf effective (uiop:ensure-list new-specs)))
+        (add-constraints (pins)
+          :report "Pin versions for the whole venv (constraints), then install again."
+          :interactive (lambda () (list (%read-specs "Constraints, e.g. (\"numpy==1.26.4\"): ")))
+          (add-venv-constraints (uiop:ensure-list pins) dir))
+        (add-overrides (pins)
+          :test (lambda (c) (declare (ignore c)) (eq (installer) :uv))
+          :report "Force versions for the whole venv over declared bounds (uv overrides), then install again."
+          :interactive (lambda () (list (%read-specs "Overrides, e.g. (\"numpy==2.1.0\"): ")))
+          (add-venv-overrides (uiop:ensure-list pins) dir))
+        (use-separate-venv (&optional target)
+          :test (lambda (c) (or (null c) (typep c 'requirements-conflict)))
+          :report (lambda (s) (format s "Move ~A into a venv of its own (kept)." owner))
+          :interactive (lambda ()
+                         (format *query-io* "Venv name or path (empty: ~A): " (%owner-file-name owner))
+                         (force-output *query-io*)
+                         (let ((line (read-line *query-io*)))
+                           (list (and (plusp (length line)) line))))
+          (let ((target (split-requirements owner :venv dir :target target)))
+            (%note "~A moves to its own venv ~A" owner (uiop:native-namestring target))
+            (return (install-requirements specs :files files :venv target :owner owner :force force))))
+        (continue ()
+          :report "Go on without installing them."
+          (return (values dir nil)))))))
 
 ;;; For wrappers: running Python in the venv
 

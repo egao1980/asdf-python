@@ -68,12 +68,12 @@ system loads without Python.")
              v)))))
 
 (defun %ensure (c)
-  (let ((dir (%component-venv c)))
-    (install-requirements (python-requirements-packages c)
-                          :files (python-requirements-files c)
-                          :venv dir
-                          :owner (python-requirements-owner c))
-    (setf (python-requirements-venv c) dir)))
+  "→ the venv C's requirements went to (the split one, after a split)."
+  (setf (python-requirements-venv c)
+        (values (install-requirements (python-requirements-packages c)
+                                      :files (python-requirements-files c)
+                                      :venv (%component-venv c)
+                                      :owner (python-requirements-owner c)))))
 
 (defun ensure-python-requirements (c)
   "Make sure C's venv exists and holds its requirements. → venv directory, or
@@ -93,7 +93,8 @@ NIL when C is :OPTIONAL and that failed (warning PYTHON-REQUIREMENTS-MISSING)."
 (defmethod asdf:component-relative-pathname ((c python-requirements)) nil)
 (defmethod asdf:input-files ((o asdf:operation) (c python-requirements)) nil)
 (defun %stamp-files (c)
-  (let ((path (%record-file (%component-venv c) (python-requirements-owner c))))
+  (let* ((owner (python-requirements-owner c))
+         (path (%record-file (requirements-venv owner (%component-venv c)) owner)))
     (and (uiop:probe-file* path) (list path))))
 (defmethod asdf:input-files ((o asdf:load-op) (c python-requirements)) (%stamp-files c))
 (defmethod asdf:input-files ((o asdf:load-source-op) (c python-requirements)) (%stamp-files c))
@@ -120,4 +121,5 @@ wrapper: (VENV-PYTHON (SYSTEM-VENV \"foo\"))."
                 (first (%requirements-components sys)))))
     (unless c
       (%fail "System ~A has no :python-requirements component~@[ named ~A~]." system name))
-    (or (python-requirements-venv c) (%component-venv c))))
+    (or (python-requirements-venv c)
+        (requirements-venv (python-requirements-owner c) (%component-venv c)))))
