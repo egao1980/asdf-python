@@ -93,9 +93,8 @@ NIL when C is :OPTIONAL and that failed (warning PYTHON-REQUIREMENTS-MISSING)."
 (defmethod asdf:component-relative-pathname ((c python-requirements)) nil)
 (defmethod asdf:input-files ((o asdf:operation) (c python-requirements)) nil)
 (defun %stamp-files (c)
-  (let ((path (ignore-errors
-               (%record-file (%component-venv c) (python-requirements-owner c)))))
-    (and path (uiop:probe-file* path) (list path))))
+  (let ((path (%record-file (%component-venv c) (python-requirements-owner c))))
+    (and (uiop:probe-file* path) (list path))))
 (defmethod asdf:input-files ((o asdf:load-op) (c python-requirements)) (%stamp-files c))
 (defmethod asdf:input-files ((o asdf:load-source-op) (c python-requirements)) (%stamp-files c))
 (defmethod asdf:output-files ((o asdf:operation) (c python-requirements)) (values nil t))

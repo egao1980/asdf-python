@@ -222,15 +222,14 @@ name under VENV-ROOT. NIL: *VENV*, $ASDF_PYTHON_VENV, then \"default\"."
       (:pip `(,python "-m" "pip" "install" "--disable-pip-version-check" ,@args ,@reqs)))))
 
 (defun %run-1 (command)
-  "→ output and exit code; a command that cannot start gives code -1."
-  (handler-case
-      (multiple-value-bind (out err code)
-          (uiop:run-program command :output :string :error-output :output
-                                    :ignore-error-status t)
-        (declare (ignore err))
-        (values (or out "") code))
-    (uiop:subprocess-error (e) (values (princ-to-string e) -1))
-    (error (e) (values (princ-to-string e) -1))))
+  "→ output and exit code; a program that is not there gives code -1."
+  (unless (find-executable (first command))
+    (return-from %run-1 (values (format nil "~A: not found" (first command)) -1)))
+  (multiple-value-bind (out err code)
+      (uiop:run-program command :output :string :error-output :output
+                                :ignore-error-status t)
+    (declare (ignore err))
+    (values (or out "") code)))
 
 (defun %run (command condition &rest initargs)
   "Run COMMAND; on failure signal CONDITION with restart RETRY."
@@ -300,10 +299,12 @@ directory that is not a venv is left alone (error)."
                                files)))
 
 (defun %read-record-file (path)
-  (ignore-errors
-   (with-open-file (in path :if-does-not-exist nil)
-     (and in (with-standard-io-syntax
-               (let ((*read-eval* nil)) (read in nil nil)))))))
+  "The record at PATH, or NIL: missing, or damaged (then it installs again)."
+  (handler-case
+      (with-open-file (in path :if-does-not-exist nil)
+        (and in (with-standard-io-syntax
+                  (let ((*read-eval* nil)) (read in nil nil)))))
+    ((or reader-error end-of-file) () nil)))
 
 (defun %write-record (dir record)
   (let* ((path (%record-file dir (getf record :owner)))

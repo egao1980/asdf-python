@@ -18,7 +18,8 @@
       (with-env ("ASDF_PYTHON_VENV" "/srv/venv")
         (ok (dir= (ap:venv-directory) #p"/srv/venv/") "$ASDF_PYTHON_VENV")))
     (ok (dir= (ap:venv-python "/v")
-              #+windows #p"/v/Scripts/python.exe" #-windows #p"/v/bin/python")))
+              (merge-pathnames #+windows "Scripts/python.exe" #-windows "bin/python"
+                               (ap:venv-directory "/v")))))
   (let ((ap:*venv-root* nil))
     (with-env ("ASDF_PYTHON_VENV_ROOT" "/tmp/envroot")
       (ok (dir= (ap:venv-root) #p"/tmp/envroot/") "$ASDF_PYTHON_VENV_ROOT"))
@@ -47,7 +48,7 @@
 (deftest commands
   (let ((ap:*python* "3.12"))
     (let ((cmd (ap:venv-create-command #p"/v/" :installer :uv)))
-      (ok (equal (subseq cmd 1) '("venv" "--python" "3.12" "/v")) "uv venv")))
+      (ok (equal (subseq cmd 1) (list "venv" "--python" "3.12" (ap::%native-directory #p"/v/"))) "uv venv")))
   (let ((cmd (ap:install-command #p"/v/" '("numpy>=2") '(#p"/r/req.txt")
                                  :installer :uv :args '("--no-index"))))
     (ok (equal (subseq cmd 1)
@@ -131,6 +132,7 @@
 
 (deftest venv-environment
   (let ((env (ap:venv-environment #p"/v/")))
-    (ok (string= (cdr (assoc "VIRTUAL_ENV" env :test #'string=)) "/v"))
+    (ok (string= (cdr (assoc "VIRTUAL_ENV" env :test #'string=))
+                 (ap::%native-directory #p"/v/")))
     (ok (eql 0 (search (ap::%native-directory (ap:venv-bin-directory #p"/v/"))
                        (cdr (assoc "PATH" env :test #'string=)))))))
