@@ -7,11 +7,22 @@
   (let ((p (or (ap:find-executable "python3") (ap:find-executable "python"))))
     (and p (uiop:native-namestring p))))
 
+(defparameter *wheels*
+  '(("asdfpy-alpha" "0.1")
+    ("asdfpy-beta" "0.1")
+    ;; A real conflict: old needs core<2, new needs core>=2.
+    ("asdfpy-core" "1.0")
+    ("asdfpy-core" "2.0")
+    ("asdfpy-old" "1.0" "asdfpy-core<2")
+    ("asdfpy-new" "1.0" "asdfpy-core>=2"))
+  "(name version . requires) for each wheel the tests install.")
+
 (defun make-wheelhouse (dir)
   (let ((script (uiop:native-namestring (merge-pathnames "make_wheel.py" *fixture-dir*))))
-    (dolist (name '("asdfpy-alpha" "asdfpy-beta"))
-      (uiop:run-program (list (host-python) script (uiop:native-namestring dir) name "0.1")
-                        :output nil :error-output :output))
+    (loop for (name version . requires) in *wheels*
+          do (uiop:run-program (list* (host-python) script (uiop:native-namestring dir)
+                                      name version requires)
+                               :output nil :error-output :output))
     dir))
 
 (defun venv-imports-p (venv &rest modules)

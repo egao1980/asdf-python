@@ -38,6 +38,7 @@ Read at load: bind the special around `load-system`, or set the variable before 
 | `*installer*` `:uv` / `:pip` / `:auto` | `ASDF_PYTHON_INSTALLER` | `:auto` (uv when on `PATH`) |
 | `*install-policy*` `:install` / `:never` | `ASDF_PYTHON_INSTALL_POLICY` | `:install` |
 | `*install-args*` | `ASDF_PYTHON_INSTALL_ARGS` (space separated) | none |
+| `*on-conflict*` `:error` / `:split` | `ASDF_PYTHON_ON_CONFLICT` | `:error` |
 | `*verbose*` | | `t`: one line per create / install |
 
 ```lisp
@@ -56,6 +57,40 @@ them together. A new system then can't quietly downgrade another's pins: a
 real conflict fails the install, and the fix is a separate `:venv`. A failed
 install records nothing. `forget-requirements` removes a record and leaves
 the packages installed.
+
+## Conflicts
+
+When an install fails, asdf-python dry-runs the system's own requirements
+alone. If they resolve alone but not with the others, it signals
+`requirements-conflict`, naming the systems it clashes with
+(`requirements-conflict-owners`). Otherwise it is a plain
+`requirements-install-failed`, for example a missing package. Restarts:
+
+| Restart | Does | Kept |
+| --- | --- | --- |
+| `use-separate-venv` (conflict only) | Moves the system into a venv of its own (default: named after it, under the venv root) | yes: `split-requirements`, undo with `unsplit-requirements` |
+| `use-value specs` | Installs these specs for the system in place of its own | until its declared specs change |
+| `add-constraints pins` | Pins versions for the whole venv (`-c`), then installs again | `venv-constraints` (setf-able) |
+| `add-overrides pins` (uv only) | Forces versions over every declared bound (`--override`), then installs again | `venv-overrides` (setf-able) |
+| `retry`, `continue` | Installs again / loads without | |
+
+```lisp
+;; nobody watching: split on conflict
+(let ((asdf-python:*on-conflict* :split)) (asdf:load-system "music-analysis"))
+
+;; or decide per conflict
+(handler-bind ((asdf-python:requirements-conflict
+                 (lambda (c)
+                   (if (member "legacy-tool/python" (asdf-python:requirements-conflict-owners c)
+                               :test #'string=)
+                       (invoke-restart 'asdf-python:use-separate-venv)
+                       (invoke-restart 'asdf-python:add-overrides '("numpy==2.1.0"))))))
+  (asdf:load-system "music-analysis"))
+```
+
+A constraint only narrows the versions allowed, so it can't settle two
+incompatible bounds. An override can, because it replaces them, at the risk
+of running a package against a version it didn't declare.
 
 ## For wrappers
 
@@ -79,7 +114,8 @@ and `:include`, and puts `:purelib` on `sys.path`. For child processes:
 | Condition | Restarts |
 | --- | --- |
 | `python-not-found` | `use-value` (an interpreter) |
-| `venv-creation-failed`, `requirements-install-failed` (`python-command-failed`: command, exit code, output) | `retry` |
+| `venv-creation-failed` (`python-command-failed`: command, exit code, output) | `retry` |
+| `requirements-install-failed`, `requirements-conflict` | see [Conflicts](#conflicts) |
 | `requirements-not-installed` (policy `:never`) | `continue` (load without), `install` |
 
 All of them are `asdf-python-error`. A non-empty directory that is not a
@@ -92,15 +128,17 @@ venv is never replaced. `delete-venv` only deletes a directory that has
 - `venv-directory`, `venv-root`, `venv-bin-directory`, `venv-python`, `venv-exists-p`, `venv-python-info`
 - `venv-environment`, `with-venv-environment`, `activate-venv`
 - `system-venv`, `ensure-python-requirements`, `python-requirements-venv`
+- `requirements-venv`, `split-requirements`, `unsplit-requirements`, `venv-splits`
+- `venv-constraints`, `add-venv-constraints`, `venv-overrides`, `add-venv-overrides`
 - `installer`, `find-executable`, `venv-create-command`, `install-command`
 
 ## Tests
 
 `cl-repo test`. The tests build two small wheels and install them with
-`--no-index` (no network), once with pip and once with uv. When a tool is
+`--no-index` (no network), once with pip and once with uv, including a real conflict (`core<2` against `core>=2`). When a tool is
 missing on the host, its leg is skipped.
 
-OCI: `ghcr.io/egao1980/cl-systems/asdf-python:0.1.0`
+OCI: `ghcr.io/egao1980/cl-systems/asdf-python:0.2.0`
 
 ## License
 

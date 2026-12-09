@@ -8,6 +8,7 @@
    #:*installer*
    #:*install-policy*
    #:*install-args*
+   #:*on-conflict*
    #:*verbose*
    ;; Venv layout
    #:venv-root
@@ -30,6 +31,20 @@
    #:venv-requirements
    #:venv-create-command
    #:install-command
+   ;; Conflicts: splits and venv pins
+   #:requirements-venv
+   #:split-requirements
+   #:unsplit-requirements
+   #:venv-splits
+   #:venv-constraints
+   #:add-venv-constraints
+   #:venv-overrides
+   #:add-venv-overrides
+   ;; Restarts
+   #:use-separate-venv
+   #:add-constraints
+   #:add-overrides
+   #:install
    ;; ASDF component
    #:python-requirements
    #:python-requirements-packages
@@ -49,6 +64,9 @@
    #:python-command-failed-output
    #:venv-creation-failed
    #:requirements-install-failed
+   #:requirements-conflict
+   #:requirements-conflict-specs
+   #:requirements-conflict-owners
    #:requirements-not-installed
    #:requirements-error-owner
    #:requirements-error-venv

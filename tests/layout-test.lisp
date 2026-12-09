@@ -61,6 +61,43 @@
     (ok (equal cmd (list (uiop:native-namestring (ap:venv-python #p"/v/"))
                          "-m" "pip" "install" "--disable-pip-version-check" "six")))))
 
+(deftest pin-commands
+  (let ((c (uiop:native-namestring #p"/p/constraints.txt"))
+        (o (uiop:native-namestring #p"/p/overrides.txt")))
+    (let ((cmd (ap:install-command #p"/v/" '("x") nil :installer :uv :args nil :dry-run t
+                                                      :constraints '(#p"/p/constraints.txt")
+                                                      :overrides '(#p"/p/overrides.txt"))))
+      (ok (equal (subseq cmd 5) (list "--dry-run" "-c" c "--override" o "x"))
+          "uv: --dry-run, -c, --override"))
+    (let ((cmd (ap:install-command #p"/v/" '("x") nil :installer :pip :args nil :dry-run t
+                                                      :constraints '(#p"/p/constraints.txt"))))
+      (ok (equal (subseq cmd 5) (list "--dry-run" "-c" c "x")) "pip: --dry-run, -c"))
+    (ok (signals (ap:install-command #p"/v/" '("x") nil :installer :pip
+                                                        :overrides '(#p"/p/overrides.txt"))
+          'ap:asdf-python-error)
+        "pip has no overrides")))
+
+(deftest venv-pins-and-splits
+  (with-fresh-directory (root "pins")
+    (let ((ap:*venv-root* root) (ap:*venv* nil) (shared (merge-pathnames "shared/" root)))
+      (with-env ("ASDF_PYTHON_VENV" "")
+        (ok (equal (ap:add-venv-constraints '("a==1" "b<2") shared) '("a==1" "b<2")))
+        (ok (equal (ap:add-venv-constraints '("b<2" "c") shared) '("a==1" "b<2" "c")) "no duplicates")
+        (setf (ap:venv-constraints shared) nil)
+        (ok (null (ap:venv-constraints shared)) "setf nil clears")
+        (ok (equal (ap:add-venv-overrides '("x==2") shared) '("x==2")))
+        (fake-venv shared)
+        (ap::%write-record shared (ap::%make-record "sys/py" '("x") nil))
+        (let ((target (ap:split-requirements "sys/py" :venv shared)))
+          (ok (dir= target (merge-pathnames "sys--py/" root)) "default target named after the owner")
+          (ok (dir= (ap:requirements-venv "sys/py" shared) target))
+          (ok (null (ap:venv-requirements shared)) "the record leaves the shared venv")
+          (ok (signals (ap:split-requirements "sys/py" :venv shared :target shared)
+                'ap:asdf-python-error)
+              "not into itself")
+          (ok (ap:unsplit-requirements "sys/py" shared))
+          (ok (dir= (ap:requirements-venv "sys/py" shared) shared)))))))
+
 (deftest owner-file-names
   (ok (string= (ap::%owner-file-name "foo/python") "foo--python"))
   (ok (string= (ap::%owner-file-name "a b:c") "a_b_c")))
