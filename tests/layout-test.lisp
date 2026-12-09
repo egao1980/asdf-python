@@ -19,9 +19,9 @@
         (ok (dir= (ap:venv-directory) #p"/srv/venv/") "$ASDF_PYTHON_VENV")))
     (let ((python (ap:venv-python "/v")))
       (ok (equal (pathname-name python) "python"))
-      (ok (equal (pathname-type python) #+windows "exe" #-windows nil)
+      (ok (equal (pathname-type python) (if (uiop:os-windows-p) "exe" nil))
           (format nil "type of ~S" python))
-      (ok (equal (car (last (pathname-directory python))) #+windows "Scripts" #-windows "bin")
+      (ok (equal (car (last (pathname-directory python))) (if (uiop:os-windows-p) "Scripts" "bin"))
           (format nil "directory of ~S ~S" python (pathname-directory python)))))
   (let ((ap:*venv-root* nil))
     (with-env ("ASDF_PYTHON_VENV_ROOT" "/tmp/envroot")
@@ -44,7 +44,7 @@
     (ok (signals (ap::%install-policy) 'ap:asdf-python-error))))
 
 (deftest find-executable
-  #-windows (ok (ap:find-executable "sh"))
+  (unless (uiop:os-windows-p) (ok (ap:find-executable "sh")))
   (ok (null (ap:find-executable "asdf-python-no-such-command-xyz")))
   (ok (null (ap:find-executable "/no/such/dir/python"))))
 

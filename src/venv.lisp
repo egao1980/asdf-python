@@ -104,11 +104,11 @@ NIL: $ASDF_PYTHON_INSTALL_ARGS split on spaces.")
   "Pathname of the executable NAME on PATH, or NIL. A NAME with a directory
 is checked as given. Symlinks are kept, so a venv made from
 /opt/homebrew/bin/python3 survives a Homebrew upgrade."
-  (if (or (find #\/ name) #+windows (find #\\ name))
+  (if (or (find #\/ name) (and (uiop:os-windows-p) (find #\\ name)))
       (let ((p (uiop:parse-native-namestring name)))
         (and (%executable-file-p p) p))
       (dolist (dir (%path-directories))
-        (dolist (ext #+windows '(".exe" ".cmd" ".bat" "") #-windows '(""))
+        (dolist (ext (if (uiop:os-windows-p) '(".exe" ".cmd" ".bat" "") '("")))
           (let ((p (uiop:parse-native-namestring
                     (concatenate 'string (uiop:native-namestring dir) name ext))))
             (when (%executable-file-p p)
@@ -188,11 +188,11 @@ name under VENV-ROOT. NIL: *VENV*, $ASDF_PYTHON_VENV, then \"default\"."
 
 (defun venv-bin-directory (&optional venv)
   "bin/ (Scripts\\ on Windows) of VENV."
-  (merge-pathnames #+windows "Scripts/" #-windows "bin/" (venv-directory venv)))
+  (merge-pathnames (if (uiop:os-windows-p) "Scripts/" "bin/") (venv-directory venv)))
 
 (defun venv-python (&optional venv)
   "The interpreter of VENV, existing or not."
-  (merge-pathnames #+windows "python.exe" #-windows "python" (venv-bin-directory venv)))
+  (merge-pathnames (if (uiop:os-windows-p) "python.exe" "python") (venv-bin-directory venv)))
 
 (defun venv-exists-p (&optional venv)
   "True when VENV has an interpreter."
