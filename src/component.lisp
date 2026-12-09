@@ -23,6 +23,10 @@ the component's parent directory.")
          :documentation "Venv for this component: a name under VENV-ROOT, a path, or
 :SYSTEM for <system>/.venv/. *VENV* and $ASDF_PYTHON_VENV override it.
 NIL: \"default\", shared with every other system.")
+   (lock :initarg :lock :initform nil
+         :documentation "A lock file (pylock.toml) to install instead of :PACKAGES / :FILE, relative
+to the system. It installs alone, so its default venv is one named after the
+component (\"<system>--<name>\"), not the shared one.")
    (optional :initarg :optional :initform nil :reader python-requirements-optional-p
              :documentation "T: a failure warns (PYTHON-REQUIREMENTS-MISSING) and the
 system loads without Python.")
@@ -57,21 +61,33 @@ system loads without Python.")
                 (if (or (uiop:absolute-pathname-p p) (null base)) p (merge-pathnames p base))))
             (uiop:ensure-list (slot-value c 'files)))))
 
+(defun python-requirements-lock-file (c)
+  "Absolute pathname of C's lock file, or NIL."
+  (let ((lock (slot-value c 'lock))
+        (base (asdf:component-pathname (asdf:component-parent c))))
+    (when lock
+      (let ((p (uiop:parse-unix-namestring lock)))
+        (if (or (uiop:absolute-pathname-p p) (null base)) p (merge-pathnames p base))))))
+
 (defun %component-venv (c)
   "Venv directory C uses now."
   (if (or *venv* (%env "ASDF_PYTHON_VENV"))
       (venv-directory)
       (let ((v (slot-value c 'venv)))
         (venv-directory
-         (if (eq v :system)
-             (merge-pathnames ".venv/" (asdf:system-source-directory (asdf:component-system c)))
-             v)))))
+         (cond ((eq v :system)
+                (merge-pathnames ".venv/" (asdf:system-source-directory (asdf:component-system c))))
+               (v)
+               ;; A lock installs alone.
+               ((slot-value c 'lock) (%owner-file-name (python-requirements-owner c)))
+               (t nil))))))
 
 (defun %ensure (c)
   "→ the venv C's requirements went to (the split one, after a split)."
   (setf (python-requirements-venv c)
         (values (install-requirements (python-requirements-packages c)
                                       :files (python-requirements-files c)
+                                      :lock (python-requirements-lock-file c)
                                       :venv (%component-venv c)
                                       :owner (python-requirements-owner c)))))
 

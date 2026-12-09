@@ -9,6 +9,8 @@
    #:*install-policy*
    #:*install-args*
    #:*on-conflict*
+   #:*lock-wait*
+   #:*stale-lock-age*
    #:*verbose*
    ;; Venv layout
    #:venv-root
@@ -45,10 +47,14 @@
    #:add-constraints
    #:add-overrides
    #:install
+   #:wait
+   #:break-lock
+   #:with-venv-lock
    ;; ASDF component
    #:python-requirements
    #:python-requirements-packages
    #:python-requirements-files
+   #:python-requirements-lock-file
    #:python-requirements-owner
    #:python-requirements-venv
    #:python-requirements-optional-p
@@ -68,6 +74,10 @@
    #:requirements-conflict-specs
    #:requirements-conflict-owners
    #:requirements-not-installed
+   #:venv-locked
+   #:venv-locked-holder
+   #:lock-needs-own-venv
+   #:lock-needs-own-venv-others
    #:requirements-error-owner
    #:requirements-error-venv
    #:python-requirements-missing

@@ -24,6 +24,7 @@ Later loads compare a record file and skip the installer.
 - `:packages ("numpy>=2" …)`: requirement strings, as pip takes them (`pkg @ git+https://…`, a wheel path).
 - `:file "requirements.txt"` / `:files (…)`: relative to the system. A changed file installs again.
 - `:venv "name"` (under the venv root), `"/abs/path"`, or `:system` (`<system>/.venv/`). Default: `"default"`, shared.
+- `:lock "pylock.toml"`: install this lock file instead of `:packages` / `:file` (see [Lock files](#lock-files)).
 - `:optional t`: no Python or a failed install → warning `python-requirements-missing`; the system loads without it.
 
 ## Settings
@@ -39,6 +40,8 @@ Read at load: bind the special around `load-system`, or set the variable before 
 | `*install-policy*` `:install` / `:never` | `ASDF_PYTHON_INSTALL_POLICY` | `:install` |
 | `*install-args*` | `ASDF_PYTHON_INSTALL_ARGS` (space separated) | none |
 | `*on-conflict*` `:error` / `:split` | `ASDF_PYTHON_ON_CONFLICT` | `:error` |
+| `*lock-wait*` (seconds, `nil`: for good) | | `600` |
+| `*stale-lock-age*` (seconds) | | `3600` |
 | `*verbose*` | | `t`: one line per create / install |
 
 ```lisp
@@ -57,6 +60,29 @@ them together. A new system then can't quietly downgrade another's pins: a
 real conflict fails the install, and the fix is a separate `:venv`. A failed
 install records nothing. `forget-requirements` removes a record and leaves
 the packages installed.
+
+## Several images at once
+
+Only one image at a time creates or installs into a venv. The lock is
+`<venv>/.asdf-python/install.lock`, created atomically. Other images wait
+for it, then check the record again, so a second image doesn't install the
+same thing twice. After `*lock-wait*` seconds of waiting, they get
+`venv-locked`, with restarts `wait` and `break-lock`. A lock older than
+`*stale-lock-age*` was left by a crashed image and is removed.
+`with-venv-lock` takes the same lock for your own changes to a venv.
+
+## Lock files
+
+```lisp
+(:python-requirements "python" :lock "pylock.toml")   ; PEP 751, e.g. from uv pip compile -o pylock.toml
+```
+
+A lock file lists exact versions and installs alone; uv refuses extra
+requirements next to it. So a locked component gets a venv of its own by
+default, named after it (`<system>--<component>`). Sharing a venv with a
+locked system, in either direction, signals `lock-needs-own-venv`, with the
+restart `use-separate-venv`. uv installs lock files; pip needs version 26 or
+later, and an older pip gives a clear error.
 
 ## Conflicts
 
@@ -117,6 +143,8 @@ and `:include`, and puts `:purelib` on `sys.path`. For child processes:
 | `venv-creation-failed` (`python-command-failed`: command, exit code, output) | `retry` |
 | `requirements-install-failed`, `requirements-conflict` | see [Conflicts](#conflicts) |
 | `requirements-not-installed` (policy `:never`) | `continue` (load without), `install` |
+| `venv-locked` (another image installing) | `wait`, `break-lock` |
+| `lock-needs-own-venv` | `use-separate-venv` |
 
 All of them are `asdf-python-error`. A non-empty directory that is not a
 venv is never replaced. `delete-venv` only deletes a directory that has
@@ -126,7 +154,7 @@ venv is never replaced. `delete-venv` only deletes a directory that has
 
 - `ensure-venv`, `delete-venv`, `install-requirements`, `requirements-installed-p`, `forget-requirements`, `venv-requirements`
 - `venv-directory`, `venv-root`, `venv-bin-directory`, `venv-python`, `venv-exists-p`, `venv-python-info`
-- `venv-environment`, `with-venv-environment`, `activate-venv`
+- `venv-environment`, `with-venv-environment`, `activate-venv`, `with-venv-lock`
 - `system-venv`, `ensure-python-requirements`, `python-requirements-venv`
 - `requirements-venv`, `split-requirements`, `unsplit-requirements`, `venv-splits`
 - `venv-constraints`, `add-venv-constraints`, `venv-overrides`, `add-venv-overrides`
@@ -138,7 +166,7 @@ venv is never replaced. `delete-venv` only deletes a directory that has
 `--no-index` (no network), once with pip and once with uv, including a real conflict (`core<2` against `core>=2`). When a tool is
 missing on the host, its leg is skipped.
 
-OCI: `ghcr.io/egao1980/cl-systems/asdf-python:0.2.0`
+OCI: `ghcr.io/egao1980/cl-systems/asdf-python:0.3.0`
 
 ## License
 
