@@ -170,3 +170,6 @@
         (ok (equal (ap::%component-python-version c) "3.13") "env over the component")
         (let ((ap:*python-version* "3.15"))
           (ok (equal (ap::%component-python-version c) "3.15") "special over env"))))))
+
+(deftest retry-is-asdf-retry
+  (ok (eq 'ap::retry 'asdf:retry) "handlers name the restart as asdf:retry (#10)"))
