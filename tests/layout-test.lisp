@@ -180,4 +180,4 @@
 (deftest system-python-requirements
   (fixture-system "asdf-python-fixture/local")
   (let ((cs (ap:system-python-requirements "asdf-python-fixture/local")))
-    (ok (equal (mapcar #'asdf:component-name cs) '("local" "named" "pinned")))))
+    (ok (equal (mapcar #'asdf:component-name cs) '("local" "named" "pinned" "versioned")))))

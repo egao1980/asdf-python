@@ -11,4 +11,5 @@
   :defsystem-depends-on ("asdf-python")
   :components ((:python-requirements "local" :venv :system)
                (:python-requirements "named" :venv "music")
-               (:python-requirements "pinned" :lock "pylock.toml")))
+               (:python-requirements "pinned" :lock "pylock.toml")
+               (:python-requirements "versioned" :python-version "3.14t")))

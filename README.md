@@ -25,6 +25,7 @@ Later loads compare a record file and skip the installer.
 - `:file "requirements.txt"` / `:files (…)`: relative to the system. A changed file installs again.
 - `:venv "name"` (under the venv root), `"/abs/path"`, or `:system` (`<system>/.venv/`). Default: `"default"`, shared.
 - `:lock "pylock.toml"`: install this lock file instead of `:packages` / `:file` (see [Lock files](#lock-files)).
+- `:python-version "3.14"`: the venv's Python (`"3.14.2"`, `"3.14t"` free-threaded). See [Python version](#python-version).
 - `:optional t`: no Python or a failed install → warning `python-requirements-missing`; the system loads without it.
 
 ## Settings
@@ -35,6 +36,7 @@ Read at load: bind the special around `load-system`, or set the variable before 
 | --- | --- | --- |
 | `*venv*` (name or path, overrides `:venv`) | `ASDF_PYTHON_VENV` | component `:venv`, then `"default"` |
 | `*venv-root*` | `ASDF_PYTHON_VENV_ROOT` | `$XDG_CACHE_HOME/common-lisp/asdf-python/venvs/` |
+| `*python-version*` (overrides `:python-version`) | `ASDF_PYTHON_VERSION` | component `:python-version`, then any |
 | `*python*` (command, path, uv version `"3.12"`) | `ASDF_PYTHON` | uv's choice, or `python3` / `python` |
 | `*installer*` `:uv` / `:pip` / `:auto` | `ASDF_PYTHON_INSTALLER` | `:auto` (uv when on `PATH`) |
 | `*install-policy*` `:install` / `:never` | `ASDF_PYTHON_INSTALL_POLICY` | `:install` |
@@ -50,7 +52,38 @@ Read at load: bind the special around `load-system`, or set the variable before 
   (asdf:load-system "music-analysis"))
 ```
 
-An existing venv keeps its Python. To change it, run `delete-venv` and load again.
+An existing venv keeps its Python. To change it, ask for a
+[Python version](#python-version), or run `delete-venv` and load again.
+
+## Python version
+
+```lisp
+(:python-requirements "python" :packages ("numpy") :python-version "3.14")
+```
+
+| Value | Means |
+| --- | --- |
+| `"3.14"` | any 3.14.x, the regular (GIL) build |
+| `"3.14.2"` | exactly 3.14.2 |
+| `"3.14t"` | a free-threaded 3.14 build |
+
+Precedence: `*python-version*`, then `ASDF_PYTHON_VERSION`, then the
+component's, then none. None is the old behaviour (`*python*` or the
+installer's choice). A version wins over `*python*`.
+
+- uv: `uv venv --python <v> --managed-python`. uv fetches the interpreter when it is missing.
+- pip: runs `python<v>` (`python3.14`, `python3.14t`) from `PATH`. Missing → `python-version-not-found` (a `python-not-found`), restart `use-value`.
+
+The version is part of a venv's identity. Asking for 3.14 in a venv that
+runs 3.13 signals `python-version-mismatch` (`python-version-mismatch-wanted`,
+`python-version-mismatch-found`, `requirements-error-venv`). The check runs
+under the install lock. Restarts:
+
+| Restart | Does |
+| --- | --- |
+| `recreate-venv` | Deletes the venv and creates it on the new version; pins and splits stay. Offered only when no other system has records in it |
+| `use-separate-venv` | Moves the system into its own venv (default `<owner>--py<v>`), kept as a split |
+| `continue` | Uses the venv as it is, for this load only |
 
 ## Sharing one venv
 
@@ -127,11 +160,17 @@ of running a package against a version it didn't declare.
       (namestring (asdf-python:venv-python (asdf-python:system-venv "music-analysis"))))
 (asdf-python:venv-python-info)
 ;; → (:version "3.13.7" :executable … :prefix … :base-prefix … :purelib … :platlib …
-;;    :include … :libdir … :ldlibrary "libpython3.13.dylib" :soabi …)
+;;    :include … :libdir … :ldlibrary "libpython3.13.dylib" :soabi …
+;;    :libpython "/…/lib/libpython3.13.dylib" :free-threaded nil)
 ```
 
-An embedding (CFFI) wrapper finds libpython with `:libdir`, `:ldlibrary`
-and `:include`, and puts `:purelib` on `sys.path`. For child processes:
+An embedding (CFFI) wrapper loads `:libpython` (absolute; `nil` when the
+build has no shared library) and puts `:purelib` on `sys.path`.
+`:libpython` comes from sysconfig `LIBDIR` + `INSTSONAME` / `LDLIBRARY`,
+`PYTHONFRAMEWORKPREFIX` for macOS framework builds, and `python3XY.dll`
+(`python3XYt.dll`) under `sys.base_prefix` on Windows. `:free-threaded` is
+`Py_GIL_DISABLED`. The info is read with one Python run and cached in
+`<venv>/.asdf-python/python.info` until the venv's interpreter changes. For child processes:
 `venv-environment` (`VIRTUAL_ENV`, `PATH`), `with-venv-environment` and
 `activate-venv`.
 
@@ -139,7 +178,8 @@ and `:include`, and puts `:purelib` on `sys.path`. For child processes:
 
 | Condition | Restarts |
 | --- | --- |
-| `python-not-found` | `use-value` (an interpreter) |
+| `python-not-found`, `python-version-not-found` | `use-value` (an interpreter) |
+| `python-version-mismatch` | `recreate-venv`, `use-separate-venv`, `continue` (see [Python version](#python-version)) |
 | `venv-creation-failed` (`python-command-failed`: command, exit code, output) | `retry` |
 | `requirements-install-failed`, `requirements-conflict` | see [Conflicts](#conflicts) |
 | `requirements-not-installed` (policy `:never`) | `continue` (load without), `install` |
@@ -164,9 +204,10 @@ venv is never replaced. `delete-venv` only deletes a directory that has
 
 `cl-repo test`. The tests build two small wheels and install them with
 `--no-index` (no network), once with pip and once with uv, including a real conflict (`core<2` against `core>=2`). When a tool is
-missing on the host, its leg is skipped.
+missing on the host, its leg is skipped. The version tests create uv venvs
+on 3.13, 3.14 and 3.14t; uv downloads them when missing.
 
-OCI: `ghcr.io/egao1980/cl-systems/asdf-python:0.3.1`
+OCI: `ghcr.io/egao1980/cl-systems/asdf-python:0.4.0`
 
 ## License
 

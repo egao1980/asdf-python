@@ -21,6 +21,13 @@ $XDG_CACHE_HOME/common-lisp/asdf-python/venvs/.")
 request (\"3.12\"). NIL: $ASDF_PYTHON, then uv's choice or python3 / python.
 An existing venv keeps its Python: DELETE-VENV to change it.")
 
+(defvar *python-version* nil
+  "Python version a venv must have: \"3.14\", \"3.14.2\", \"3.14t\" (free-threaded).
+Overrides a component's :PYTHON-VERSION. NIL: $ASDF_PYTHON_VERSION, then the
+component's, then none (any Python, as *PYTHON* picks). uv creates the venv
+from a uv-managed Python; pip looks for python<version> on PATH. An existing
+venv on another version signals PYTHON-VERSION-MISMATCH.")
+
 (defvar *installer* nil
   ":UV, :PIP or :AUTO (uv when it is on PATH). NIL: $ASDF_PYTHON_INSTALLER
 (uv, pip, auto), then :AUTO.")
@@ -76,6 +83,29 @@ is removed.")
              (format s "No Python interpreter found to create a venv. Tried: ~{~A~^, ~}. "
                      (python-not-found-tried c))
              (format s "Set ASDF_PYTHON or ASDF-PYTHON:*PYTHON*, or install uv."))))
+
+(define-condition python-version-not-found (python-not-found)
+  ((version :initarg :version :reader python-version-not-found-version))
+  (:documentation "No python<version> on PATH for the pip installer.")
+  (:report (lambda (c s)
+             (format s "No Python ~A found to create a venv. Tried: ~{~A~^, ~}. "
+                     (python-version-not-found-version c)
+                     (python-not-found-tried c))
+             (format s "Install it, or use uv (ASDF-PYTHON:*INSTALLER* :UV), which fetches it."))))
+
+(define-condition python-version-mismatch (asdf-python-error)
+  ((venv :initarg :venv :reader requirements-error-venv)
+   (wanted :initarg :wanted :reader python-version-mismatch-wanted
+           :documentation "The version asked for: \"3.14\", \"3.14t\".")
+   (found :initarg :found :reader python-version-mismatch-found
+          :documentation "The venv's: \"3.13.7\", \"3.14.2t\"."))
+  (:documentation "An existing venv runs another Python version than the one asked for.
+Restarts: RECREATE-VENV (no other system's records in it), USE-SEPARATE-VENV, CONTINUE.")
+  (:report (lambda (c s)
+             (format s "~A runs Python ~A, not ~A. Restarts: RECREATE-VENV (when no other system uses it), USE-SEPARATE-VENV, CONTINUE."
+                     (uiop:native-namestring (requirements-error-venv c))
+                     (python-version-mismatch-found c)
+                     (python-version-mismatch-wanted c)))))
 
 (define-condition python-command-failed (asdf-python-error)
   ((command :initarg :command :reader python-command-failed-command)
@@ -206,20 +236,41 @@ is checked as given. Symlinks are kept, so a venv made from
 (defun %python-request ()
   (or *python* (%env "ASDF_PYTHON")))
 
+(defun %python-version-setting ()
+  "*PYTHON-VERSION*, then $ASDF_PYTHON_VERSION, or NIL."
+  (or *python-version* (%env "ASDF_PYTHON_VERSION")))
+
+(defun %parse-python-version (version)
+  "\"3.14.2t\" → (3 14 2) and T (free-threaded). Anything else is an error."
+  (let* ((ft (and (plusp (length version))
+                  (char-equal #\t (char version (1- (length version))))))
+         (digits (if ft (subseq version 0 (1- (length version))) version))
+         (parts (uiop:split-string digits :separator ".")))
+    (unless (and (<= 1 (length parts) 3)
+                 (every (lambda (p) (and (plusp (length p)) (every #'digit-char-p p))) parts))
+      (%fail "Bad Python version ~S: use \"3.14\", \"3.14.2\" or \"3.14t\"." version))
+    (values (mapcar #'parse-integer parts) ft)))
+
 (defun %uv ()
   (let ((p (find-executable "uv")))
     (if p (uiop:native-namestring p) "uv")))
 
-(defun %base-python ()
-  "Interpreter for `python -m venv`. Restart USE-VALUE supplies one."
+(defun %base-python (&optional python-version)
+  "Interpreter for `python -m venv`: python<PYTHON-VERSION> when given, else
+*PYTHON* or python3 / python. Restart USE-VALUE supplies one."
   (let* ((request (%python-request))
-         (candidates (if request
-                         (list request (concatenate 'string "python" request))
-                         (list "python3" "python"))))
+         (candidates (cond (python-version
+                            (%parse-python-version python-version)
+                            (list (concatenate 'string "python" python-version)))
+                           (request
+                            (list request (concatenate 'string "python" request)))
+                           (t (list "python3" "python")))))
     (dolist (c candidates)
       (let ((p (find-executable c)))
         (when p (return-from %base-python (uiop:native-namestring p)))))
-    (restart-case (error 'python-not-found :tried candidates)
+    (restart-case (if python-version
+                      (error 'python-version-not-found :tried candidates :version python-version)
+                      (error 'python-not-found :tried candidates))
       (use-value (python)
         :report "Use a Python interpreter you supply."
         :interactive (lambda () (format *query-io* "Python: ") (list (read-line *query-io*)))
@@ -266,15 +317,20 @@ name under VENV-ROOT. NIL: *VENV*, $ASDF_PYTHON_VENV, then \"default\"."
 
 ;;; Commands
 
-(defun venv-create-command (dir &key (installer (installer)) existing)
+(defun venv-create-command (dir &key (installer (installer)) existing python-version)
   "Command list creating a venv in DIR. EXISTING: DIR is there already (a
-broken venv, or only asdf-python's records); its files are kept."
+broken venv, or only asdf-python's records); its files are kept.
+PYTHON-VERSION (\"3.14\", \"3.14t\"): uv uses a uv-managed Python of that
+version (fetched when missing); pip runs python<version> from PATH."
   (let ((dir (%native-directory dir))
         (request (%python-request)))
+    (when python-version (%parse-python-version python-version))
     (ecase installer
       (:uv `(,(%uv) "venv" ,@(when existing '("--allow-existing"))
-             ,@(when request (list "--python" request)) ,dir))
-      (:pip `(,(%base-python) "-m" "venv" ,dir)))))
+             ,@(cond (python-version (list "--python" python-version "--managed-python"))
+                     (request (list "--python" request)))
+             ,dir))
+      (:pip `(,(%base-python python-version) "-m" "venv" ,dir)))))
 
 (defun install-command (venv specs files &key (installer (installer)) (args (%install-args))
                                            dry-run constraints overrides)
@@ -324,23 +380,105 @@ resolves. CONSTRAINTS / OVERRIDES are files: -c (pip, uv) and --override (uv)."
                       (uiop:subdirectories dir))
               '(".asdf-python"))))
 
-(defun ensure-venv (&optional venv)
+(defun ensure-venv (&optional venv python-version)
   "Create VENV unless it has an interpreter. → its directory. Files already
 there are kept: asdf-python's records (pins or splits set before the first
-install) and a broken venv. Any other non-empty directory is left alone (error)."
+install) and a broken venv. Any other non-empty directory is left alone (error).
+PYTHON-VERSION: create it on that version; an existing venv on another one
+signals PYTHON-VERSION-MISMATCH (restarts RECREATE-VENV, CONTINUE)."
   (let ((dir (venv-directory venv)))
-    (unless (venv-exists-p dir)
-      (let ((existing (and (uiop:directory-exists-p dir)
-                           (not (%directory-empty-p dir)))))
-        (when (and existing
-                   (not (uiop:probe-file* (merge-pathnames "pyvenv.cfg" dir)))
-                   (not (%only-records-p dir)))
-          (%fail "~A exists and is not a venv; asdf-python will not replace it."
-                 (uiop:native-namestring dir)))
-        (ensure-directories-exist dir)
-        (%note "creating venv ~A" (uiop:native-namestring dir))
-        (%run (venv-create-command dir :existing existing) 'venv-creation-failed :venv dir)))
+    (cond ((not (venv-exists-p dir))
+           (%create-venv dir python-version))
+          (python-version
+           (%check-venv-version dir python-version nil)))
     dir))
+
+(defun %create-venv (dir python-version)
+  (let ((existing (and (uiop:directory-exists-p dir)
+                       (not (%directory-empty-p dir)))))
+    (when (and existing
+               (not (uiop:probe-file* (merge-pathnames "pyvenv.cfg" dir)))
+               (not (%only-records-p dir)))
+      (%fail "~A exists and is not a venv; asdf-python will not replace it."
+             (uiop:native-namestring dir)))
+    (ensure-directories-exist dir)
+    (%note "creating venv ~A~@[ (Python ~A)~]" (uiop:native-namestring dir) python-version)
+    (%run (venv-create-command dir :existing existing :python-version python-version)
+          'venv-creation-failed :venv dir)))
+
+;;; A venv's Python version is part of its identity.
+
+(defun %venv-version-string (info)
+  (format nil "~A~:[~;t~]" (getf info :version) (getf info :free-threaded)))
+
+(defun %version-mismatch (dir wanted)
+  "NIL when DIR's interpreter is version WANTED (\"3.14\" matches 3.14.x,
+\"3.14t\" only a free-threaded build); else the version it has."
+  (multiple-value-bind (parts ft) (%parse-python-version wanted)
+    (let* ((info (venv-python-info dir))
+           (found (mapcar (lambda (p) (parse-integer p :junk-allowed t))
+                          (uiop:split-string (or (getf info :version) "") :separator "."))))
+      (unless (and (<= (length parts) (length found))
+                   (equal parts (subseq found 0 (length parts)))
+                   (eq ft (getf info :free-threaded)))
+        (%venv-version-string info)))))
+
+(defun %other-owners (dir owner)
+  (remove owner (mapcar (lambda (r) (getf r :owner)) (venv-requirements dir)) :test #'equal))
+
+(defun %recreate-venv (dir python-version owner)
+  "Make DIR a fresh venv on PYTHON-VERSION. asdf-python's records stay (pins,
+splits, the lock), except OWNER's, whose packages go with the old venv."
+  (%note "recreating venv ~A on Python ~A" (uiop:native-namestring dir) python-version)
+  (dolist (f (uiop:directory-files dir)) (delete-file f))
+  (dolist (d (uiop:subdirectories dir))
+    (unless (equal (car (last (pathname-directory d))) ".asdf-python")
+      (if (uiop:probe-file* d)
+          (uiop:delete-directory-tree d :validate t)
+          ;; lib64 -> lib on Linux: its target went with lib/. Remove the link.
+          (delete-file (string-right-trim "/" (uiop:native-namestring d))))))
+  (when owner (forget-requirements owner dir))
+  (let ((cache (%info-cache-file dir)))
+    (when (uiop:probe-file* cache) (delete-file cache)))
+  (%create-venv dir python-version))
+
+(defun %check-venv-version (dir python-version owner)
+  "Signal PYTHON-VERSION-MISMATCH when DIR's Python is not PYTHON-VERSION.
+→ NIL to go on in DIR, or the venv OWNER was split into (USE-SEPARATE-VENV)."
+  (let ((found (%version-mismatch dir python-version)))
+    (when found
+      (restart-case (error 'python-version-mismatch :venv dir :wanted python-version :found found)
+        (recreate-venv ()
+          :test (lambda (c) (declare (ignore c)) (null (%other-owners dir owner)))
+          :report (lambda (s) (format s "Delete ~A and create it again on Python ~A."
+                                      (uiop:native-namestring dir) python-version))
+          (%recreate-venv dir python-version owner)
+          nil)
+        (use-separate-venv (&optional target)
+          :test (lambda (c) (declare (ignore c)) owner)
+          :report (lambda (s) (format s "Move ~A into a venv of its own on Python ~A (kept)."
+                                      owner python-version))
+          :interactive (lambda ()
+                         (format *query-io* "Venv name or path (empty: ~A--py~A): "
+                                 (%owner-file-name owner) python-version)
+                         (force-output *query-io*)
+                         (let ((line (read-line *query-io*)))
+                           (list (and (plusp (length line)) line))))
+          (split-requirements owner :venv dir
+                                    :target (or target (format nil "~A--py~A"
+                                                               (%owner-file-name owner)
+                                                               python-version))))
+        (continue ()
+          :report (lambda (s) (format s "Use ~A as it is, on Python ~A."
+                                      (uiop:native-namestring dir) found))
+          nil)))))
+
+(defun %version-ok-p (dir python-version)
+  "True when no PYTHON-VERSION is asked for or DIR runs it. A venv whose
+Python does not run counts as not OK (the locked path then reports it)."
+  (or (null python-version)
+      (handler-case (not (%version-mismatch dir python-version))
+        (python-command-failed () nil))))
 
 (defun delete-venv (&optional venv)
   "Delete VENV, if it is a venv (it has pyvenv.cfg). → T when deleted."
@@ -600,14 +738,16 @@ left there no longer pass its requirements. Nothing installs yet. → TARGET."
       (remove nil (mapcar #'%read-record-file
                           (uiop:directory-files dir (make-pathname :name :wild :type "sexp")))))))
 
-(defun requirements-installed-p (owner specs &key files lock venv)
+(defun requirements-installed-p (owner specs &key files lock venv python-version)
   "True when OWNER's SPECS and FILES (or LOCK), contents included, were
-installed in VENV, or in the venv OWNER was split into."
+installed in VENV, or in the venv OWNER was split into, and that venv runs
+PYTHON-VERSION (when given)."
   (let ((dir (requirements-venv owner venv)))
     (and (venv-exists-p dir)
          (%record-matches-p (%make-record owner specs (mapcar #'pathname files)
                                           (and lock (pathname lock)))
-                            (%read-record-file (%record-file dir owner))))))
+                            (%read-record-file (%record-file dir owner)))
+         (%version-ok-p dir python-version))))
 
 (defun forget-requirements (owner &optional venv)
   "Drop OWNER's record from VENV: later installs no longer pass its
@@ -710,7 +850,8 @@ clashes with; otherwise REQUIREMENTS-INSTALL-FAILED."
                     (error 'requirements-install-failed :command command :exit-code code
                                                         :output out :owner owner :venv dir))))))))))
 
-(defun install-requirements (specs &key files lock venv (owner "user") force)
+(defun install-requirements (specs &key files lock venv (owner "user") force
+                                      (python-version (%python-version-setting)))
   "Install requirement SPECS (pip strings: \"numpy>=2\", a wheel path, ...)
 and requirement FILES, or a LOCK file (pylock.toml) alone, into VENV (or the
 venv OWNER was split into), creating it first, unless OWNER's record already
@@ -728,12 +869,16 @@ the venv; LOCK-NEEDS-OWN-VENV when a lock would share a venv. Restarts:
   ADD-OVERRIDES     uv only: force versions over declared bounds, then again
   USE-SEPARATE-VENV conflict or shared lock: move OWNER into its own venv (kept)
   CONTINUE          go on without
+PYTHON-VERSION (default *PYTHON-VERSION*, $ASDF_PYTHON_VERSION): the venv's
+Python; an existing venv on another version signals PYTHON-VERSION-MISMATCH,
+restarts RECREATE-VENV (no other owner in it), USE-SEPARATE-VENV, CONTINUE.
 *ON-CONFLICT* :SPLIT picks USE-SEPARATE-VENV itself. With policy :NEVER:
 CONTINUE and INSTALL (install anyway)."
   (let ((split (%split-target (venv-directory venv) owner)))
     (when split
       (return-from install-requirements
-        (install-requirements specs :files files :lock lock :venv split :owner owner :force force))))
+        (install-requirements specs :files files :lock lock :venv split :owner owner :force force
+                                    :python-version python-version))))
   (let* ((dir (venv-directory venv))
          (files (mapcar #'pathname files))
          (lock (and lock (pathname lock)))
@@ -742,7 +887,8 @@ CONTINUE and INSTALL (install anyway)."
     (flet ((installed-p ()
              (and (not force)
                   (venv-exists-p dir)
-                  (%record-matches-p record (%read-record-file (%record-file dir owner))))))
+                  (%record-matches-p record (%read-record-file (%record-file dir owner)))
+                  (%version-ok-p dir python-version))))
       (when (installed-p)
         (return-from install-requirements (values dir nil)))
       (when (eq (%install-policy) :never)
@@ -756,7 +902,15 @@ CONTINUE and INSTALL (install anyway)."
         ;; Another image may have installed the same while this one waited.
         (when (installed-p)
           (return-from install-requirements (values dir nil)))
-        (ensure-venv dir)
+        (if (venv-exists-p dir)
+            (let ((target (and python-version (%check-venv-version dir python-version owner))))
+              (when target
+                (%note "~A moves to its own venv ~A" owner (uiop:native-namestring target))
+                (return-from install-requirements
+                  (install-requirements specs :files files :lock lock :venv target
+                                              :owner owner :force force
+                                              :python-version python-version))))
+            (%create-venv dir python-version))
         (loop
           (restart-case
               (handler-bind (((or requirements-conflict lock-needs-own-venv)
@@ -798,7 +952,8 @@ CONTINUE and INSTALL (install anyway)."
                 (%note "~A moves to its own venv ~A" owner (uiop:native-namestring target))
                 (return-from install-requirements
                   (install-requirements specs :files files :lock lock :venv target
-                                              :owner owner :force force))))
+                                              :owner owner :force force
+                                              :python-version python-version))))
             (continue ()
               :report "Go on without installing them."
               (return-from install-requirements (values dir nil)))))))))
@@ -834,28 +989,81 @@ CONTINUE and INSTALL (install anyway)."
   `(call-with-venv-environment ,venv (lambda () ,@body)))
 
 (defparameter *info-script*
-  "import sys, sysconfig
+  "import os, sys, sysconfig
 g = sysconfig.get_config_var
 p = sysconfig.get_paths()
+ft = bool(g('Py_GIL_DISABLED'))
+def libpython():
+    if os.name == 'nt':
+        dll = 'python%d%d%s.dll' % (sys.version_info[0], sys.version_info[1], 't' if ft else '')
+        dirs, names = [sys.base_prefix, os.path.dirname(getattr(sys, '_base_executable', '') or '')], [dll]
+    else:
+        dirs, names = [], []
+        if g('PYTHONFRAMEWORK') and g('PYTHONFRAMEWORKPREFIX'):
+            dirs.append(g('PYTHONFRAMEWORKPREFIX'))
+        dirs += [g('LIBDIR'), os.path.join(sys.base_prefix, 'lib')]
+        names = [n for n in (g('INSTSONAME'), g('LDLIBRARY')) if n and not n.endswith('.a')]
+    for d in dirs:
+        for n in names:
+            if d and os.path.isfile(os.path.join(d, n)):
+                return os.path.abspath(os.path.join(d, n))
+    return None
 for k, v in (('version', '%d.%d.%d' % sys.version_info[:3]),
              ('executable', sys.executable), ('prefix', sys.prefix),
              ('base-prefix', sys.base_prefix), ('purelib', p['purelib']),
              ('platlib', p['platlib']), ('include', p['include']),
              ('libdir', g('LIBDIR')), ('ldlibrary', g('LDLIBRARY')),
-             ('soabi', g('SOABI'))):
+             ('soabi', g('SOABI')), ('libpython', libpython()),
+             ('free-threaded', '1' if ft else '')):
     print('%s\\t%s' % (k, '' if v is None else v))
 ")
 
-(defun venv-python-info (&optional venv)
-  "Plist about VENV's interpreter: :VERSION :EXECUTABLE :PREFIX :BASE-PREFIX
-:PURELIB :PLATLIB :INCLUDE :LIBDIR :LDLIBRARY :SOABI (strings, NIL when
-unknown). :LIBDIR and :LDLIBRARY locate libpython for an embedding wrapper."
-  (let* ((python (uiop:native-namestring (venv-python venv)))
+(defun %info-cache-file (dir)
+  ;; Not .sexp: VENV-REQUIREMENTS reads those as install records.
+  (merge-pathnames "python.info" (%records-directory dir)))
+
+(defun %python-stamp (dir)
+  "What changes when DIR's Python does: the interpreter it resolves to, its
+date, and pyvenv.cfg's date. NIL when there is no interpreter."
+  (let* ((python (venv-python dir))
+         (real (uiop:probe-file* python :truename t))
+         (cfg (uiop:probe-file* (merge-pathnames "pyvenv.cfg" dir))))
+    (when real
+      (list (uiop:native-namestring real)
+            (file-write-date real)
+            (and cfg (file-write-date cfg))))))
+
+(defun %read-python-info (dir)
+  "Run DIR's Python once for VENV-PYTHON-INFO."
+  (let* ((python (uiop:native-namestring (venv-python dir)))
          (out (%run (list python "-c" *info-script*) 'python-command-failed)))
     (loop for line in (uiop:split-string (string-right-trim '(#\Newline #\Return) out)
                                          :separator '(#\Newline))
           for tab = (position #\Tab line)
           when tab
-            append (let ((value (string-right-trim '(#\Return) (subseq line (1+ tab)))))
-                     (list (%keyword (subseq line 0 tab))
-                           (and (plusp (length value)) value))))))
+            append (let ((key (%keyword (subseq line 0 tab)))
+                         (value (string-right-trim '(#\Return) (subseq line (1+ tab)))))
+                     (list key
+                           (if (eq key :free-threaded)
+                               (plusp (length value))
+                               (and (plusp (length value)) value)))))))
+
+(defun venv-python-info (&optional venv)
+  "Plist about VENV's interpreter: :VERSION (\"3.14.2\") :EXECUTABLE :PREFIX
+:BASE-PREFIX :PURELIB :PLATLIB :INCLUDE :LIBDIR :LDLIBRARY :SOABI :LIBPYTHON
+(strings, NIL when unknown) and :FREE-THREADED (T or NIL). :LIBPYTHON is the
+absolute path of the shared libpython for an embedding wrapper, NIL when the
+build has none. Read once, cached in <venv>/.asdf-python/python.info until
+the venv's Python changes."
+  (let* ((dir (venv-directory venv))
+         (stamp (%python-stamp dir))
+         (cache (%info-cache-file dir))
+         (cached (and stamp (%read-record-file cache))))
+    (if (and cached (equal (getf cached :stamp) stamp))
+        (getf cached :info)
+        (let ((info (%read-python-info dir)))
+          (when stamp
+            ;; A read-only venv just goes uncached.
+            (handler-case (%write-sexp cache (list :stamp stamp :info info))
+              (file-error () nil)))
+          info))))

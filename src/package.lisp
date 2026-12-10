@@ -5,6 +5,7 @@
    #:*venv*
    #:*venv-root*
    #:*python*
+   #:*python-version*
    #:*installer*
    #:*install-policy*
    #:*install-args*
@@ -49,6 +50,7 @@
    #:install
    #:wait
    #:break-lock
+   #:recreate-venv
    #:with-venv-lock
    ;; ASDF component
    #:python-requirements
@@ -58,6 +60,7 @@
    #:python-requirements-owner
    #:python-requirements-venv
    #:python-requirements-optional-p
+   #:python-requirements-python-version
    #:ensure-python-requirements
    #:system-venv
    #:system-python-requirements
@@ -65,6 +68,11 @@
    #:asdf-python-error
    #:python-not-found
    #:python-not-found-tried
+   #:python-version-not-found
+   #:python-version-not-found-version
+   #:python-version-mismatch
+   #:python-version-mismatch-wanted
+   #:python-version-mismatch-found
    #:python-command-failed
    #:python-command-failed-command
    #:python-command-failed-exit-code
