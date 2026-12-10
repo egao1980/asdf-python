@@ -433,7 +433,10 @@ splits, the lock), except OWNER's, whose packages go with the old venv."
   (dolist (f (uiop:directory-files dir)) (delete-file f))
   (dolist (d (uiop:subdirectories dir))
     (unless (equal (car (last (pathname-directory d))) ".asdf-python")
-      (uiop:delete-directory-tree d :validate t)))
+      (if (uiop:probe-file* d)
+          (uiop:delete-directory-tree d :validate t)
+          ;; lib64 -> lib on Linux: its target went with lib/. Remove the link.
+          (delete-file (string-right-trim "/" (uiop:native-namestring d))))))
   (when owner (forget-requirements owner dir))
   (let ((cache (%info-cache-file dir)))
     (when (uiop:probe-file* cache) (delete-file cache)))
