@@ -149,9 +149,14 @@
           "USE-VALUE supplies one"))))
 
 (deftest version-settings
-  (ok (equal (ap:venv-create-command #p"/tmp/v/" :installer :uv :python-version "3.14t")
-             (list (ap::%uv) "venv" "--python" "3.14t" "--managed-python" (ap::%native-directory #p"/tmp/v/")))
-      "uv: a uv-managed interpreter")
+  (with-env ("UV_PYTHON_PREFERENCE" "")
+    (ok (equal (ap:venv-create-command #p"/tmp/v/" :installer :uv :python-version "3.14t")
+               (list (ap::%uv) "venv" "--python" "3.14t" "--managed-python" (ap::%native-directory #p"/tmp/v/")))
+        "uv: a uv-managed interpreter"))
+  (with-env ("UV_PYTHON_PREFERENCE" "only-managed")
+    (ok (equal (ap:venv-create-command #p"/tmp/v/" :installer :uv :python-version "3.14t")
+               (list (ap::%uv) "venv" "--python" "3.14t" (ap::%native-directory #p"/tmp/v/")))
+        "$UV_PYTHON_PREFERENCE set: no --managed-python (uv refuses both, #11)"))
   (dolist (bad '("3.x" "" "py3" "3.14.1.2" "3.14tt"))
     (ok (signals (ap::%parse-python-version bad) 'ap:asdf-python-error) bad))
   (ok (equal (multiple-value-list (ap::%parse-python-version "3.14t")) '((3 14) t)))

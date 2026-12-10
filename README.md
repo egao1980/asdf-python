@@ -71,7 +71,7 @@ Precedence: `*python-version*`, then `ASDF_PYTHON_VERSION`, then the
 component's, then none. None is the old behaviour (`*python*` or the
 installer's choice). A version wins over `*python*`.
 
-- uv: `uv venv --python <v> --managed-python`. uv fetches the interpreter when it is missing.
+- uv: `uv venv --python <v> --managed-python`. uv fetches the interpreter when it is missing. With `UV_PYTHON_PREFERENCE` set, that preference is used instead of `--managed-python` (0.4.1).
 - pip: runs `python<v>` (`python3.14`, `python3.14t`) from `PATH`. Missing → `python-version-not-found` (a `python-not-found`), restart `use-value`.
 
 The version is part of a venv's identity. Asking for 3.14 in a venv that
@@ -207,7 +207,7 @@ venv is never replaced. `delete-venv` only deletes a directory that has
 missing on the host, its leg is skipped. The version tests create uv venvs
 on 3.13, 3.14 and 3.14t; uv downloads them when missing.
 
-OCI: `ghcr.io/egao1980/cl-systems/asdf-python:0.4.0`
+OCI: `ghcr.io/egao1980/cl-systems/asdf-python:0.4.1`
 
 ## License
 

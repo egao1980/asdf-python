@@ -321,13 +321,18 @@ name under VENV-ROOT. NIL: *VENV*, $ASDF_PYTHON_VENV, then \"default\"."
   "Command list creating a venv in DIR. EXISTING: DIR is there already (a
 broken venv, or only asdf-python's records); its files are kept.
 PYTHON-VERSION (\"3.14\", \"3.14t\"): uv uses a uv-managed Python of that
-version (fetched when missing); pip runs python<version> from PATH."
+version (fetched when missing), unless $UV_PYTHON_PREFERENCE says otherwise;
+pip runs python<version> from PATH."
   (let ((dir (%native-directory dir))
         (request (%python-request)))
     (when python-version (%parse-python-version python-version))
     (ecase installer
       (:uv `(,(%uv) "venv" ,@(when existing '("--allow-existing"))
-             ,@(cond (python-version (list "--python" python-version "--managed-python"))
+             ,@(cond (python-version
+                      ;; uv refuses --managed-python next to $UV_PYTHON_PREFERENCE:
+                      ;; the user's preference stands.
+                      (list* "--python" python-version
+                             (unless (%env "UV_PYTHON_PREFERENCE") '("--managed-python"))))
                      (request (list "--python" request)))
              ,dir))
       (:pip `(,(%base-python python-version) "-m" "venv" ,dir)))))
