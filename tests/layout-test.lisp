@@ -176,3 +176,8 @@
                  (ap::%native-directory #p"/v/")))
     (ok (eql 0 (search (ap::%native-directory (ap:venv-bin-directory #p"/v/"))
                        (cdr (assoc "PATH" env :test #'string=)))))))
+
+(deftest system-python-requirements
+  (fixture-system "asdf-python-fixture/local")
+  (let ((cs (ap:system-python-requirements "asdf-python-fixture/local")))
+    (ok (equal (mapcar #'asdf:component-name cs) '("local" "named" "pinned")))))

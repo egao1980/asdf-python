@@ -119,6 +119,10 @@ NIL when C is :OPTIONAL and that failed (warning PYTHON-REQUIREMENTS-MISSING)."
 (defmethod asdf:perform ((o asdf:load-op) (c python-requirements)) (ensure-python-requirements c))
 (defmethod asdf:perform ((o asdf:load-source-op) (c python-requirements)) (ensure-python-requirements c))
 
+(defun system-python-requirements (system)
+  "SYSTEM's :PYTHON-REQUIREMENTS components, in order, nested modules included."
+  (%requirements-components (asdf:find-system system)))
+
 (defun %requirements-components (component)
   (if (typep component 'python-requirements)
       (list component)

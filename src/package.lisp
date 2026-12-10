@@ -60,6 +60,7 @@
    #:python-requirements-optional-p
    #:ensure-python-requirements
    #:system-venv
+   #:system-python-requirements
    ;; Conditions
    #:asdf-python-error
    #:python-not-found

@@ -155,7 +155,7 @@ venv is never replaced. `delete-venv` only deletes a directory that has
 - `ensure-venv`, `delete-venv`, `install-requirements`, `requirements-installed-p`, `forget-requirements`, `venv-requirements`
 - `venv-directory`, `venv-root`, `venv-bin-directory`, `venv-python`, `venv-exists-p`, `venv-python-info`
 - `venv-environment`, `with-venv-environment`, `activate-venv`, `with-venv-lock`
-- `system-venv`, `ensure-python-requirements`, `python-requirements-venv`
+- `system-venv`, `system-python-requirements`, `ensure-python-requirements`, `python-requirements-venv`
 - `requirements-venv`, `split-requirements`, `unsplit-requirements`, `venv-splits`
 - `venv-constraints`, `add-venv-constraints`, `venv-overrides`, `add-venv-overrides`
 - `installer`, `find-executable`, `venv-create-command`, `install-command`
@@ -166,7 +166,7 @@ venv is never replaced. `delete-venv` only deletes a directory that has
 `--no-index` (no network), once with pip and once with uv, including a real conflict (`core<2` against `core>=2`). When a tool is
 missing on the host, its leg is skipped.
 
-OCI: `ghcr.io/egao1980/cl-systems/asdf-python:0.3.0`
+OCI: `ghcr.io/egao1980/cl-systems/asdf-python:0.3.1`
 
 ## License
 
