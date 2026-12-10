@@ -12,3 +12,9 @@ Done:
 
 Evidence:
 - macOS arm64, SBCL, uv 0.13.6: `cl-repo test` green, 246 checks, no skips (3.13.18, 3.14.10, 3.14.10t; libpython3.14t.dylib found).
+
+## A1 close-out (2026-12-10)
+
+- CI run 48447300740: ubuntu failed in `mismatch-recreate`: `lib64 -> lib` left a dangling symlink that `recreate-venv` could not delete. Fixed (remove the link).
+- CI run 48448358092: ubuntu, macOS, Windows green. PR #8 merged.
+- 0.4.0 published (run 48449033614).
