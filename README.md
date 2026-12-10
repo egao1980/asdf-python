@@ -131,7 +131,7 @@ alone. If they resolve alone but not with the others, it signals
 | `use-value specs` | Installs these specs for the system in place of its own | until its declared specs change |
 | `add-constraints pins` | Pins versions for the whole venv (`-c`), then installs again | `venv-constraints` (setf-able) |
 | `add-overrides pins` (uv only) | Forces versions over every declared bound (`--override`), then installs again | `venv-overrides` (setf-able) |
-| `retry`, `continue` | Installs again / loads without | |
+| `asdf:retry`, `continue` | Installs again / loads without | |
 
 ```lisp
 ;; nobody watching: split on conflict
@@ -180,7 +180,7 @@ build has no shared library) and puts `:purelib` on `sys.path`.
 | --- | --- |
 | `python-not-found`, `python-version-not-found` | `use-value` (an interpreter) |
 | `python-version-mismatch` | `recreate-venv`, `use-separate-venv`, `continue` (see [Python version](#python-version)) |
-| `venv-creation-failed` (`python-command-failed`: command, exit code, output) | `retry` |
+| `venv-creation-failed` (`python-command-failed`: command, exit code, output) | `asdf:retry` |
 | `requirements-install-failed`, `requirements-conflict` | see [Conflicts](#conflicts) |
 | `requirements-not-installed` (policy `:never`) | `continue` (load without), `install` |
 | `venv-locked` (another image installing) | `wait`, `break-lock` |
@@ -207,7 +207,7 @@ venv is never replaced. `delete-venv` only deletes a directory that has
 missing on the host, its leg is skipped. The version tests create uv venvs
 on 3.13, 3.14 and 3.14t; uv downloads them when missing.
 
-OCI: `ghcr.io/egao1980/cl-systems/asdf-python:0.4.1`
+OCI: `ghcr.io/egao1980/cl-systems/asdf-python:0.4.2`
 
 ## License
 

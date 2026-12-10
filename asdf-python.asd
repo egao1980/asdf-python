@@ -1,5 +1,5 @@
 (defsystem "asdf-python"
-  :version "0.4.1"
+  :version "0.4.2"
   :description "ASDF component that installs a system's Python requirements into a venv shared across systems (uv or pip), for CPython wrappers"
   :author "Nikolai Matiushev"
   :license "MIT"
