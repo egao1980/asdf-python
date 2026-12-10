@@ -27,6 +27,10 @@ NIL: \"default\", shared with every other system.")
          :documentation "A lock file (pylock.toml) to install instead of :PACKAGES / :FILE, relative
 to the system. It installs alone, so its default venv is one named after the
 component (\"<system>--<name>\"), not the shared one.")
+   (python-version :initarg :python-version :initform nil
+                   :reader python-requirements-python-version
+                   :documentation "Python version of the venv: \"3.14\", \"3.14t\" (free-threaded).
+*PYTHON-VERSION* and $ASDF_PYTHON_VERSION override it. NIL: any.")
    (optional :initarg :optional :initform nil :reader python-requirements-optional-p
              :documentation "T: a failure warns (PYTHON-REQUIREMENTS-MISSING) and the
 system loads without Python.")
@@ -82,6 +86,10 @@ system loads without Python.")
                ((slot-value c 'lock) (%owner-file-name (python-requirements-owner c)))
                (t nil))))))
 
+(defun %component-python-version (c)
+  "Python version C asks for now: *PYTHON-VERSION*, $ASDF_PYTHON_VERSION, its own, or NIL."
+  (or (%python-version-setting) (python-requirements-python-version c)))
+
 (defun %ensure (c)
   "→ the venv C's requirements went to (the split one, after a split)."
   (setf (python-requirements-venv c)
@@ -89,7 +97,8 @@ system loads without Python.")
                                       :files (python-requirements-files c)
                                       :lock (python-requirements-lock-file c)
                                       :venv (%component-venv c)
-                                      :owner (python-requirements-owner c)))))
+                                      :owner (python-requirements-owner c)
+                                      :python-version (%component-python-version c)))))
 
 (defun ensure-python-requirements (c)
   "Make sure C's venv exists and holds its requirements. → venv directory, or

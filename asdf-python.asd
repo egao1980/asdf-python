@@ -1,5 +1,5 @@
 (defsystem "asdf-python"
-  :version "0.3.1"
+  :version "0.4.0"
   :description "ASDF component that installs a system's Python requirements into a venv shared across systems (uv or pip), for CPython wrappers"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -19,7 +19,8 @@
                (:file "layout-test")
                (:file "venv-test")
                (:file "conflict-test")
-               (:file "lock-test"))
+               (:file "lock-test")
+               (:file "version-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "Tests failed: ~A" (component-name c)))))
