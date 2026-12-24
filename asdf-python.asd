@@ -12,7 +12,7 @@
   :in-order-to ((test-op (test-op "asdf-python/tests"))))
 
 (defsystem "asdf-python/tests"
-  :depends-on ("asdf-python" "rove")
+  :depends-on ("asdf-python" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
   :pathname "tests"
   :serial t
   :components ((:file "package")
