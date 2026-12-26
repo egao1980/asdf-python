@@ -775,22 +775,22 @@ requirements. Installed packages stay. → T when there was one."
   (let ((*read-eval* nil))
     (uiop:ensure-list (read *query-io*))))
 
-(defun %pip-major (dir)
-  "Major version of pip in DIR, or NIL."
+(defun %pip-version (dir)
+  "Version of pip in DIR, or NIL if it could not be determined."
   (multiple-value-bind (out code)
       (%run-1 (list (uiop:native-namestring (venv-python dir)) "-m" "pip" "--version"))
     (when (and (eql code 0) (> (length out) 4) (string= "pip " out :end2 4))
-      (parse-integer out :start 4 :junk-allowed t))))
+      (subseq out 4 (position #\Space out :start 4)))))
 
 (defun %install-lock (dir owner lock)
   "Install OWNER's LOCK file (pylock.toml) into DIR, alone."
   (let ((installer (installer)))
     (when (eq installer :pip)
       (%ensure-pip dir)
-      (let ((major (%pip-major dir)))
-        (when (and major (< major 26))
-          (%fail "pip ~D cannot install from ~A: use uv (ASDF-PYTHON:*INSTALLER* :UV) or pip 26+."
-                 major (uiop:native-namestring lock)))))
+      (let ((version (%pip-version dir)))
+        (when (and version (uiop:version< version "26.1"))
+          (%fail "pip ~A cannot install from ~A: use uv (ASDF-PYTHON:*INSTALLER* :UV) or pip 26.1+."
+                 version (uiop:native-namestring lock)))))
     (%note "installing ~A of ~A into ~A" (file-namestring lock) owner (uiop:native-namestring dir))
     (let ((command (install-command dir nil (list lock) :installer installer)))
       (multiple-value-bind (out code) (%run-1 command)

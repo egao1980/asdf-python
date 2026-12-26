@@ -114,7 +114,7 @@ A lock file lists exact versions and installs alone; uv refuses extra
 requirements next to it. So a locked component gets a venv of its own by
 default, named after it (`<system>--<component>`). Sharing a venv with a
 locked system, in either direction, signals `lock-needs-own-venv`, with the
-restart `use-separate-venv`. uv installs lock files; pip needs version 26 or
+restart `use-separate-venv`. uv installs lock files. pip needs version 26.1 or
 later, and an older pip gives a clear error.
 
 ## Conflicts
